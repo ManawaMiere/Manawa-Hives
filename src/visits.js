@@ -18,7 +18,7 @@ export const QUESTIONS = [
 const isAfb = (name) => /\bafb\b|foul ?brood/i.test(name);
 const sayChecked = (n) => (n === 1 ? '1 hive checked' : `${n} hives checked`);
 
-// app: { store, me, hiveHub(), lists, treatments, feeds, hiveName(hive), watch(site, done) }
+// app: { store, me, hiveHub(), lists, treatments, feeds, photos, hiveName(hive), watch(site, done) }
 export function visitScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const { choices, ...parts } = makeParts(ui, app);
@@ -34,11 +34,12 @@ export function visitScreens(ui, app) {
     const hives = new Map((await app.store().list('hive_hives')).map((x) => [x.id, x]));
     const all = (await app.store().list(VISITS)).filter((v) => !v.archived_at && (hive ? v.hive_id === hive.id : v.apiary_id === site.id)).sort(byDay('visited_on'));
     const [treated, fed] = await Promise.all(['hive_treatments', 'hive_feeds'].map(async (t) => new Set((await app.store().list(t)).filter((r) => !r.archived_at).map((r) => r.visit_id))));
+    const photos = await app.photos.counts();
     const list = h('ul', { class: 'people visits' });
     const fill = (some) => list.replaceChildren(...some.map((v) => {
       const day = sayDay(v.visited_on);
       const one = !hive && v.hive_id && hives.has(v.hive_id) && app.hiveName(hives.get(v.hive_id));
-      return parts.line(day, [one, [summary(v), treated.has(v.id) && 'Treated', fed.has(v.id) && 'Fed'].filter(Boolean).join(' · ') || (v.notes ? 'Notes only' : 'Nothing noted')].filter(Boolean).join(' · '), `Visit ${day}${one ? `, ${one}` : ''}`, () => open(v, back));
+      return parts.line(day, [one, [summary(v), treated.has(v.id) && 'Treated', fed.has(v.id) && 'Fed', photos.has(v.id) && (photos.get(v.id) === 1 ? '1 photo' : `${photos.get(v.id)} photos`)].filter(Boolean).join(' · ') || (v.notes ? 'Notes only' : 'Nothing noted')].filter(Boolean).join(' · '), `Visit ${day}${one ? `, ${one}` : ''}`, () => open(v, back));
     }));
     fill(all.slice(0, FEW));
     const more = all.length > FEW && button(`Show all ${all.length} visits`, () => { fill(all); more.remove(); list.children[FEW].firstChild.focus(); }, 'plain');
@@ -57,7 +58,7 @@ export function visitScreens(ui, app) {
       parts.facts([['Hives checked', known(v.hives_checked) && String(v.hives_checked)], ['Problems', v.problems?.join(', ')],
         ...QUESTIONS.map(([key, question, answers]) => [question, known(v[key]) && `${answers.find(([value]) => value === v[key])?.[1] ?? v[key]}${key === 'strength' ? ' of 5' : ''}`]),
         ['Notes', v.notes], ['Recorded by', await parts.by(v)]]),
-      also.length > 0 && h('div', { class: 'card' }, h('h2', {}, 'Done on this visit'), h('ul', { class: 'people ordered' }, also)), actions), { message, back: () => back(), narrow: true });
+      also.length > 0 && h('div', { class: 'card' }, h('h2', {}, 'Done on this visit'), h('ul', { class: 'people ordered' }, also)), await app.photos.section(v, again), actions), { message, back: () => back(), narrow: true });
   }
 
   // A treatment or feed inside the visit form, there only if asked for.
@@ -94,7 +95,7 @@ export function visitScreens(ui, app) {
     const go = submit('Save visit');
     let say;
 
-    const content = form(() => working(go, say, async () => {
+    const save = (pressed, photosNext) => working(pressed, say, async () => {
       if (!day.input.value) { say('Enter the date of the visit.'); return; }
       if (day.input.value > isoDay()) { say("The date can't be in the future."); return; }
       const typed = checked ? checked.input.value.trim() : '';
@@ -108,10 +109,13 @@ export function visitScreens(ui, app) {
         hives_checked: typed ? Number(typed) : null, problems: problems.value(), notes: blank(notes.input.value),
         ...Object.fromEntries(questions.map(([key, c]) => [key, c.value()[0] ?? null])) }], ...more.map(([table, r]) => [table, { ...where, visit_id: id, ...r.row }])]);
       const done = { text: hasMore && v.visited_on !== saved.visited_on ? 'Saved. The treatment or feed recorded with it keeps its own date.' : 'Saved.', good: true };
-      if (v) await open(saved, back, done); else await back(done);
-    }), h('p', { class: 'hint' }, hive ? `${app.hiveName(hive)}, ${site.site_name}` : site.site_name), day.el, checked && checked.el, ...questions.map(([, c]) => c.el), problems.el, warning,
+      if (v || photosNext) await open(saved, back, done); else await back(done);
+    });
+    // Saved first, because phones can shut the app while the camera is open.
+    const goPhotos = button('Save and add photos', () => save(goPhotos, true));
+    const content = form(() => save(go), h('p', { class: 'hint' }, hive ? `${app.hiveName(hive)}, ${site.site_name}` : site.site_name), day.el, checked && checked.el, ...questions.map(([, c]) => c.el), problems.el, warning,
     // Goes to another screen and comes back to this one as it was left.
-    !hive && !v && button('Watch a hive', () => app.watch(site, (message) => show(message, touched))), treated && treated.el, fed && fed.el, notes.el, go);
+    !hive && !v && button('Watch a hive', () => app.watch(site, (message) => show(message, touched))), treated && treated.el, fed && fed.el, notes.el, go, !v && goPhotos);
     let touched = false;
     content.addEventListener('input', () => { touched = true; });
     const show = (message, changed) => {

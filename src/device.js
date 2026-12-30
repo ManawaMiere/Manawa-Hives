@@ -9,6 +9,8 @@ export function thisDevice(win = window) {
   return {
     // iPads call themselves Macs, but Macs have no touch screen.
     ios: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && win.navigator.maxTouchPoints > 1),
+    touch: win.navigator.maxTouchPoints > 0,
+    shrink: (file) => shrink(file, win),
     installed: win.navigator.standalone === true || win.matchMedia('(display-mode: standalone)').matches,
     onOffer(fn) { tell = fn; if (offer) fn(); },
     async install() { await offer?.prompt(); },
@@ -20,6 +22,37 @@ export function thisDevice(win = window) {
       );
     }),
   };
+}
+
+// Makes a photo small enough to send on weak signal: about 200 KB. Drawing it
+// afresh also leaves behind what cameras hide in a photo, such as where it was
+// taken. Fails if the file isn't a picture this device can open.
+const SMALL = 250 * 1024;
+const LIMIT = 1048576; // the photo store refuses anything larger
+async function shrink(file, win) {
+  const url = win.URL.createObjectURL(file);
+  const canvas = win.document.createElement('canvas');
+  try {
+    const img = new win.Image();
+    await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(new Error('Not a picture')); img.src = url; });
+    let blob;
+    for (const [side, quality] of [[1600, 0.8], [1600, 0.65], [1280, 0.65], [1024, 0.6]]) {
+      const scale = Math.min(1, side / Math.max(img.naturalWidth, img.naturalHeight));
+      canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const pen = canvas.getContext('2d');
+      pen.fillStyle = '#FFF'; // see-through pictures would turn black
+      pen.fillRect(0, 0, canvas.width, canvas.height);
+      pen.drawImage(img, 0, 0, canvas.width, canvas.height);
+      blob = await new Promise((ok) => { canvas.toBlob(ok, 'image/jpeg', quality); });
+      if (blob && blob.size <= SMALL) break;
+    }
+    if (blob?.type !== 'image/jpeg' || blob.size > LIMIT) throw new Error('Could not shrink this picture');
+    return await blob.arrayBuffer();
+  } finally {
+    win.URL.revokeObjectURL(url);
+    canvas.width = 0; canvas.height = 0; // iPhones are slow to give this memory back
+  }
 }
 
 // Asks the browser not to clear our storage when the device runs low.

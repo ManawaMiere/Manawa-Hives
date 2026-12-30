@@ -27,11 +27,13 @@ export function explain(error) {
 
 // Weak signal can leave a request hanging for minutes. Give up and treat it
 // as no signal: everything here is safe to send again.
+// Pictures take longer: 200 KB on one bar can be over a minute.
+export const patience = (url) => (/\/storage\/v1\//.test(String(url?.url || url)) ? 120000 : 20000);
 export function fetchWithin(ms, fetcher = (...a) => globalThis.fetch(...a)) {
   return async (url, options = {}) => {
     const stop = new AbortController();
     let late = false;
-    const timer = setTimeout(() => { late = true; stop.abort(); }, ms);
+    const timer = setTimeout(() => { late = true; stop.abort(); }, typeof ms === 'function' ? ms(url) : ms);
     options.signal?.addEventListener('abort', () => stop.abort());
     try { return await fetcher(url, { ...options, signal: stop.signal }); } catch (e) {
       throw late ? new TypeError('Failed to fetch') : e;
@@ -56,6 +58,16 @@ export function makeApi(client, saved = globalThis.localStorage) {
     if (!error) return;
     if (isOffline(error)) throw problem('offline');
     if (error.status === 401 || error.code === 'PGRST301' || error.code === 'PGRST303') throw problem('signed-out');
+    throw error;
+  }
+  function checkPhoto(error) {
+    const { message = '' } = error;
+    const code = String(error.statusCode || error.status || '');
+    if (code === '409' || /AlreadyExists/.test(error.code) || /already exists/i.test(message)) return;
+    if (isOffline(error) || isOffline(error.originalError)) throw problem('offline');
+    if (code === '401' || /jwt/i.test(message)) throw problem('signed-out');
+    if (code === '403') throw problem('refused', "You don't have permission to add photos.");
+    if (code === '413' || code === '415') throw problem('refused', "This photo can't be stored. Take it again.");
     throw error;
   }
   return {
@@ -102,6 +114,19 @@ export function makeApi(client, saved = globalThis.localStorage) {
         .order('received_at').order('id').limit(1000);
       if (error) throw explain(error);
       return data;
+    },
+    // Pictures are named after their record. Answers normally if this one got
+    // there on an earlier try and only the reply was lost.
+    async sendPhoto(id, bytes) {
+      await login();
+      const { error } = await client.storage.from('hive-photos').upload(`${id}.jpg`, bytes, { contentType: 'image/jpeg' });
+      if (error) checkPhoto(error);
+    },
+    async getPhoto(id) {
+      await login();
+      const { data, error } = await client.storage.from('hive-photos').download(`${id}.jpg`);
+      if (error) checkPhoto(error);
+      return data.arrayBuffer();
     },
     async users(body) {
       const { data, error } = await client.functions.invoke('hive-users', { body });

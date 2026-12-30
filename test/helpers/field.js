@@ -24,7 +24,17 @@ async function field({ pageSize = 1000 } = {}) {
       if (net.before) await net.before();
       try { return await inTurn(() => db.as(who, fn)); } catch (e) { throw explain(e); }
     }
+    const files = db.files ||= new Map();
     const api = {
+      async sendPhoto(id, bytes) {
+        net.sent.push(`file/${id}`);
+        try { await request((q) => q('insert into storage.objects (bucket_id, name) values ($1, $2)', ['hive-photos', `${id}.jpg`])); } catch (e) {
+          if (e.message === 'This is already recorded.') return; // what api.js does with the store's "already exists"
+          throw e;
+        }
+        files.set(id, bytes);
+        if (net.dropFileReplies > 0) { net.dropFileReplies -= 1; throw Object.assign(new Error('dropped'), { kind: 'offline' }); }
+      },
       getMe: () => request(async (q) => plain((await q('select * from public.hive_members where user_id = $1', [USERS[who]]))[0] ?? null)),
       listMembers: () => request(async (q) => plain(await q('select user_id, display_name, role, active from public.hive_members'))),
       async send(table, record) {

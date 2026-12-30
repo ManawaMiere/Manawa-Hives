@@ -10,11 +10,16 @@
 //            with each save, so a change made during sending isn't lost.
 //            "lost" is an earlier edit of mine that a later one replaced, to
 //            send once so the server keeps a copy.
+//   files    the pictures themselves: { id, bytes, sentAt }. No sentAt means the
+//            server doesn't have it yet.
 //   meta     small things: who I am, the team list, how far fetching has got
 
 // Parents before children: also the order they are sent in, because the
 // server refuses a hive whose site it hasn't seen.
-export const TABLES = ['hive_apiaries', 'hive_hives', 'hive_counts', 'hive_moves', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_lists'];
+export const TABLES = ['hive_apiaries', 'hive_hives', 'hive_counts', 'hive_moves', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_lists', 'hive_photos'];
+const PHOTOS = 'hive_photos';
+const KEEP_FILES = 100; // sent pictures, about 20 MB
+const ALL = ['records', 'queue', 'meta', 'files'];
 
 const known = (table) => { if (!TABLES.includes(table)) throw new Error(`Unknown table: ${table}`); };
 const wait = (request) => new Promise((ok, no) => { request.onsuccess = () => ok(request.result); request.onerror = () => no(request.error); });
@@ -38,12 +43,16 @@ export function merge(base, mine, theirs) {
 }
 
 export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {}) {
-  const opening = indexedDB.open(`manawa-hives-${userId}`, 1);
-  opening.onupgradeneeded = () => {
+  const opening = indexedDB.open(`manawa-hives-${userId}`, 2);
+  opening.onupgradeneeded = ({ oldVersion }) => {
     const db = opening.result;
-    db.createObjectStore('records', { keyPath: ['table', 'id'] }).createIndex('table', 'table');
-    db.createObjectStore('queue', { keyPath: ['table', 'id'] });
-    db.createObjectStore('meta');
+    if (oldVersion < 1) {
+      db.createObjectStore('records', { keyPath: ['table', 'id'] }).createIndex('table', 'table');
+      db.createObjectStore('queue', { keyPath: ['table', 'id'] });
+      db.createObjectStore('meta');
+    }
+    // Only sent pictures have a sentAt, so only they are in its index.
+    if (oldVersion < 2) db.createObjectStore('files', { keyPath: 'id' }).createIndex('sentAt', 'sentAt');
   };
   const db = await wait(opening);
   // Another tab has a newer version of the app and needs to upgrade storage.
@@ -53,14 +62,16 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
   // has really stored it.
   function change(fn) {
     return new Promise((ok, no) => {
-      const tx = db.transaction(['records', 'queue', 'meta'], 'readwrite', { durability: 'strict' });
+      const tx = db.transaction(ALL, 'readwrite', { durability: 'strict' });
       let result;
       tx.oncomplete = () => ok(result);
       tx.onabort = () => no(tx.error || new Error('Not saved'));
-      const stores = { records: tx.objectStore('records'), queue: tx.objectStore('queue'), meta: tx.objectStore('meta') };
+      const stores = Object.fromEntries(ALL.map((name) => [name, tx.objectStore(name)]));
       Promise.resolve(fn(stores)).then((r) => { result = r; }, (e) => { try { tx.abort(); } catch { /* already over */ } no(e); });
     });
   }
+  // Older sent pictures go, to save room. They can be fetched again.
+  const prune = async (files) => (await wait(files.index('sentAt').getAllKeys())).slice(0, -KEEP_FILES).forEach((id) => files.delete(id));
   const read = (store) => db.transaction(store).objectStore(store);
   const queued = async () => (await wait(read('queue').getAll()))
     .sort((a, b) => TABLES.indexOf(a.table) - TABLES.indexOf(b.table) || a.seq - b.seq);
@@ -77,8 +88,8 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
     async save(table, fields) { return (await this.saveAll([[table, fields]]))[0]; },
 
     // The same for several at once: [[table, fields], ...]. All are saved or
-    // none are.
-    async saveAll(list) {
+    // none are, along with any pictures: [[id, bytes], ...].
+    async saveAll(list, pictures = []) {
       list.forEach(([table]) => known(table));
       const saveOne = async ({ records, queue, meta }, table, fields) => {
         const id = fields.id || crypto.randomUUID();
@@ -97,11 +108,19 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
       };
       const saved = await change(async (stores) => {
         const rows = [];
+        for (const [id, bytes] of pictures) stores.files.put({ id, bytes });
         for (const [table, fields] of list) rows.push(await saveOne(stores, table, fields));
         return rows;
       });
       this.onSave?.();
       return saved;
+    },
+
+    async file(id) { return wait(read('files').get(id)); },
+    // A picture fetched from the server, kept for when there's no signal.
+    async keepFile(id, bytes) { return change(async ({ files }) => { files.put({ id, bytes, sentAt: `${new Date().toISOString()} ${id}` }); await prune(files); }); },
+    async fileSent(id) {
+      return change(async ({ files }) => { files.put({ ...await wait(files.get(id)), sentAt: `${new Date().toISOString()} ${id}` }); await prune(files); });
     },
 
     // Unsent entries in sending order: {table, id, rev, reason, row, lost,
@@ -150,9 +169,10 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
 
     // Gives up an unsent change. Only ever called because a person asked.
     async discard(table, id) {
-      return change(async ({ records, queue }) => {
+      return change(async ({ records, queue, files }) => {
         const entry = await wait(queue.get([table, id]));
         if (!entry) return;
+        if (!entry.base && table === PHOTOS) files.delete(id);
         if (entry.base) records.put({ table, id, row: entry.base }); else records.delete([table, id]);
         queue.delete([table, id]);
       });
@@ -161,10 +181,11 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
     // For someone no longer on the team: removes everything that came from
     // the server and keeps what they haven't sent.
     async clearDownloaded() {
-      return change(async ({ records, queue, meta }) => {
+      return change(async ({ records, queue, meta, files }) => {
         const entries = await wait(queue.getAll());
         const keep = new Set(entries.map((e) => `${e.table}/${e.id}`));
         for (const [table, id] of await wait(records.getAllKeys())) if (!keep.has(`${table}/${id}`)) records.delete([table, id]);
+        for (const id of await wait(files.getAllKeys())) if (!keep.has(`${PHOTOS}/${id}`)) files.delete(id);
         for (const e of entries) queue.put({ ...e, base: null });
         for (const key of await wait(meta.getAllKeys())) if (key !== 'seq') meta.delete(key);
       });

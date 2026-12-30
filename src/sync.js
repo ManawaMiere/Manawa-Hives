@@ -31,9 +31,21 @@ export function makeSync({ store, api }) {
     listeners.forEach((fn) => fn(sync.status));
   }
 
-  async function sendAll(which = () => true) {
-    for (const { table, id, rev, row, lost } of (await store.unsent()).filter(which)) {
+  // A picture goes first and its record second, so nobody sees a record
+  // whose picture isn't there.
+  const isPicture = (e) => e.table === 'hive_photos' && e.isNew;
+  async function sendPicture(id) {
+    const file = await store.file(id);
+    if (!file) throw Object.assign(new Error('This photo is no longer on this device.'), { kind: 'refused' });
+    if (!file.sentAt) { await api.sendPhoto(id, file.bytes); await store.fileSent(id); }
+  }
+
+  async function sendAll(which, stop = () => false) {
+    for (const entry of (await store.unsent()).filter(which)) {
+      const { table, id, rev, row, lost } = entry;
+      if (stop()) return;
       try {
+        if (isPicture(entry)) await sendPicture(id);
         if (lost) await api.send(table, lost);
         await store.sent(table, id, rev, await api.send(table, row));
       } catch (e) {
@@ -69,10 +81,13 @@ export function makeSync({ store, api }) {
       await store.setMeta('me', me);
       // New records first, in case the signal is about to go. Changes to
       // records others can also change wait until we know what they did.
-      await sendAll((e) => e.isNew);
+      await sendAll((e) => e.isNew && !isPicture(e));
       await fetchAll();
-      await sendAll();
+      await sendAll((e) => !isPicture(e));
       await store.setMeta('members', await api.listMembers());
+      // Pictures are slow, so they go last, and make way when something else
+      // is saved: the run that follows sends that, then carries on.
+      await sendAll(isPicture, () => again);
       return await report();
     } catch (e) {
       if (!e.kind) console.error('Sync failed', e);

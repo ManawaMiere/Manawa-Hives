@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { fetchWithin, makeApi } from './api.js';
+import { fetchWithin, makeApi, patience } from './api.js';
 import { startApp } from './app.js';
 import { appUpdates, keepStorage, thisDevice } from './device.js';
 import { openStore } from './store.js';
@@ -10,7 +10,7 @@ const client = createClient('https://hczvczvlmrihqwogcezr.supabase.co', 'sb_publ
   // Own name for the saved login: other apps on the same web address use the
   // same Supabase project, and would otherwise share or overwrite it.
   auth: { storageKey: 'manawa-hives-login', detectSessionInUrl: false },
-  global: { fetch: fetchWithin(20000) },
+  global: { fetch: fetchWithin(patience) },
 });
 
 keepStorage();

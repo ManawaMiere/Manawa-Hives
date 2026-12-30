@@ -5,6 +5,7 @@ import { readSheet } from './excel.js';
 import { feedScreens } from './feeds.js';
 import { hiveName, hiveScreens } from './hives.js';
 import { planImport } from './import.js';
+import { photoScreens } from './photos.js';
 import { byNewest, currentCounts, distanceKm, isoDay, matches, placed, readGps, same, sayDay, sayDistance, sayHives, sortSites } from './sites.js';
 import { treatmentScreens } from './treatments.js';
 import { visitScreens } from './visits.js';
@@ -13,7 +14,7 @@ const SITES = 'hive_apiaries';
 const COUNTS = 'hive_counts';
 const HIVEHUB = 'https://hivehub.afb.org.nz/s/';
 
-// ui: the shared building blocks from app.js. app: { store, me, home, locate, lists }.
+// ui: the shared building blocks from app.js. app: { store, me, home, locate, lists, device, getPhoto, window }.
 export function apiaryScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   // Kept while moving between the list and a site.
@@ -28,7 +29,8 @@ export function apiaryScreens(ui, app) {
   const countAt = async (id) => currentCounts(await app.store().list(COUNTS)).get(id)?.hive_count ?? null;
   const treatments = treatmentScreens(ui, { ...app, hiveName });
   const feeds = feedScreens(ui, { ...app, hiveName });
-  const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
+  const photos = photoScreens(ui, { ...app, hiveName });
+  const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, photos, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
   // The parts of a site's or hive's page about what was done there.
   const records = (s, x, back) => Promise.all([visits, treatments, feeds].map((r) => r.section(s, x, back)));
   const hives = hiveScreens(ui, { ...app, countAt, records, site: (id, message) => site(id, message) });
