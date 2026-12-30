@@ -10,7 +10,7 @@ export const ENDINGS = { dead: 'Dead', merged: 'Merged', sold: 'Sold' };
 // "Hive 14", or where it sits if it has no label.
 export const hiveName = (h) => (h.label_number ? `Hive ${h.label_number}` : h.description);
 
-// app: { store, me, site(id, message), records(site, hive, back) } where site()
+// app: { store, me, home(message), site(id, message), records(site, hive, back) } where site()
 // opens a site's page and records() makes the parts of a hive's page about its
 // visits, treatments and feeds.
 export function hiveScreens(ui, app) {
@@ -40,7 +40,7 @@ export function hiveScreens(ui, app) {
     const x = await app.store().get(HIVES, id);
     const sites = new Map((await list('hive_apiaries')).map((s) => [s.id, s]));
     const site = sites.get(x.apiary_id);
-    const moves = (await list('hive_moves')).filter((m) => m.hive_id === id && !m.archived_at) .sort(byDay('moved_on'));
+    const moves = (await list('hive_moves')).filter((m) => m.hive_id === id && !m.archived_at).sort(byDay('moved_on'));
     const save = (change) => app.store().save(HIVES, { id, ...change });
     const alive = x.status === 'alive';
     const fact = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
@@ -65,6 +65,10 @@ export function hiveScreens(ui, app) {
         const n = await count();
         hive(id, { text: `Marked as ${label.toLowerCase()}.${n === null ? '' : ` ${site.site_name} is still counted as ${sayHives(n)}. Add a new count if that has changed.`}`, good: true });
       })))),
+      !alive && x.label_number && button(`Free label ${x.label_number}`, async () => {
+        await save({ label_number: null, description: [x.description, `Was ${hiveName(x)}`].filter(Boolean).join('. ').slice(0, 500) });
+        hive(id, { text: `Label ${x.label_number} can go on another hive.`, good: true });
+      }),
       !alive && button('Put back as alive', async () => { await save({ status: 'alive' }); hive(id, { text: 'Saved.', good: true }); }),
       app.me().role === 'manager' && button('Remove hive', () => ask(`Only for a hive added by mistake. ${hiveName(x)} will be hidden from everyone.`, button('Yes, remove it', async () => {
         await save({ archived_at: new Date().toISOString() });
@@ -81,9 +85,11 @@ export function hiveScreens(ui, app) {
   }
 
   // "done" says where to go afterwards, if not to the site or hive page.
-  async function edit(site, x, done) {
+  // "scanned" fills in the label of a new hive.
+  async function edit(site, x, done, scanned) {
     const box = (label, key, props) => { const f = field(label, { autocomplete: 'off', ...props }); f.input.value = x?.[key] ?? ''; return f; };
     const label = box('Label', 'label_number', { maxlength: '50' });
+    if (scanned) label.input.value = scanned;
     const where = box('Where it sits', 'description', { maxlength: '500', placeholder: 'Second from the gate' });
     const why = box('Why watch it?', 'watch_reason', { maxlength: '500' });
     const year = box('Queen year', 'queen_year', { inputmode: 'numeric', maxlength: '4' });
@@ -111,21 +117,37 @@ export function hiveScreens(ui, app) {
     { back: () => (done ? done() : x ? hive(x.id) : app.site(site.id)), narrow: true, typing: true });
   }
 
-  async function move(x, from) {
-    const sites = (await list('hive_apiaries')).filter((s) => s.id !== from.id && !s.archived_at);
-    const day = field('Date moved', { type: 'date', max: isoDay() });
-    day.input.value = isoDay();
+  // A list of sites to tap, with a search box. Sites not in use show only
+  // when searched for.
+  function pickSite(sites, picked) {
     const search = field('Search', { type: 'search', autocomplete: 'off', placeholder: 'Name, number or source' });
     const choices = h('ul', { class: 'people' });
     const fill = () => {
       const words = search.input.value.trim();
-      choices.replaceChildren(...sortSites(sites.filter((s) => (words ? matches(s, words) : s.active))).map((s) => h('li', {}, h('button', { type: 'button', class: 'person site', 'aria-label': s.site_name, onclick: () => confirm(s) },
+      choices.replaceChildren(...sortSites(sites.filter((s) => (words ? matches(s, words) : s.active))).map((s) => h('li', {}, h('button', { type: 'button', class: 'person site', 'aria-label': s.site_name, onclick: () => picked(s) },
         h('span', {}, h('span', { class: 'name' }, s.site_name), h('small', {}, `${s.apiary_number} · ${s.source}`))))));
       if (!choices.children.length) choices.append(h('li', { class: 'hint' }, 'No sites match.'));
     };
     search.input.addEventListener('input', fill);
     fill();
-    const place = h('div', {}, h('div', { class: 'card' }, search.el, choices));
+    return h('div', { class: 'card' }, search.el, choices);
+  }
+
+  // After a label is scanned or typed: its hive, or the start of a new one.
+  async function openLabel(label) {
+    const x = (await list(HIVES)).find((o) => !o.archived_at && same(o.label_number, label));
+    if (x) { await hive(x.id); return; }
+    if (!canChange()) { app.home({ text: `No hive has label ${label}.` }); return; }
+    const sites = (await list('hive_apiaries')).filter((s) => !s.archived_at);
+    screen(`Label ${label}`, h('div', {}, h('p', { class: 'hint' }, 'No hive has this label yet. To start watching the hive it is on, choose its site.'),
+      pickSite(sites, (s) => edit(s, null, (saved) => (saved ? app.site(s.id, saved) : openLabel(label)), label))), { back: () => app.home(), narrow: true });
+  }
+
+  async function move(x, from) {
+    const sites = (await list('hive_apiaries')).filter((s) => s.id !== from.id && !s.archived_at);
+    const day = field('Date moved', { type: 'date', max: isoDay() });
+    day.input.value = isoDay();
+    const place = h('div', {}, pickSite(sites, (s) => confirm(s)));
     const confirm = (to) => {
       const go = button('Move here', () => working(go, say, async () => {
         if (!day.input.value || day.input.value > isoDay()) { say("Enter the date moved. It can't be in the future."); return; }
@@ -138,5 +160,5 @@ export function hiveScreens(ui, app) {
     const say = screen('Move to which site?', place, { back: () => hive(x.id), narrow: true });
   }
 
-  return { section, watch: (site, done) => edit(site, null, done) };
+  return { section, openLabel, watch: (site, done) => edit(site, null, done) };
 }

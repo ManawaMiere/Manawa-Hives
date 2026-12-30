@@ -238,5 +238,5 @@ export function apiaryScreens(ui, app) {
     });
   }
 
-  return { list, due: treatments.due };
+  return { list, due: treatments.due, openLabel: hives.openLabel };
 }

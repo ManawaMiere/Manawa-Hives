@@ -6,6 +6,7 @@
 // can't run as code on someone else's phone.
 
 import { apiaryScreens } from './apiaries.js';
+import { labelInHash, labelScreens } from './labels.js';
 import { listScreens } from './lists.js';
 import { sayDay } from './sites.js';
 import { makeSync } from './sync.js';
@@ -35,13 +36,13 @@ export async function startApp({ root, api, version, openStore, updates, device 
   let stopSync = () => {};
   let updateReady = false;
   let installOffered = false;
-  let showing = {};   // the current screen: { name, back, refresh }
+  let showing = {};   // the current screen: { name, back, refresh, say, unsaved }
   let serial = 0; // unique ids for labels
 
   /* ---- Building blocks ---- */
 
   function h(tag, props = {}, ...children) {
-    const el = tag === 'svg' || tag === 'path' ? doc.createElementNS('http://www.w3.org/2000/svg', tag) : doc.createElement(tag);
+    const el = ['svg', 'path', 'text'].includes(tag) ? doc.createElementNS('http://www.w3.org/2000/svg', tag) : doc.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
       if (v === undefined || v === false) continue;
       if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
@@ -92,10 +93,10 @@ export async function startApp({ root, api, version, openStore, updates, device 
       leaveBar.replaceChildren(h('div', { class: 'card ask' }, h('p', {}, "You haven't saved this."), stay, button('Leave without saving', () => back(), 'danger')));
       stay.focus();
     });
-    showing = { name, back: goBack, refresh };
-    if (back) holdBack();
     const note = h('div', { class: 'note', role: 'status' });
     const say = (text, good) => { note.textContent = text || ''; note.className = `note${text ? ' on' : ''}${good ? ' good' : ''}`; if (text) note.scrollIntoView?.({ block: 'center' }); };
+    showing = { name, back: goBack, refresh, say, unsaved: () => touched };
+    if (back) holdBack();
     const heading = h('h1', { tabindex: '-1' }, title);
     root.replaceChildren(
       h('header', {}, mark(), h('div', { class: 'brand' }, h('b', {}, 'MANAWA'), h('span', {}, 'Hives')), me && statusButton()),
@@ -171,7 +172,19 @@ export async function startApp({ root, api, version, openStore, updates, device 
   const { history } = doc.defaultView;
   let held = false;
   function holdBack() { if (!held) { history.pushState({ hives: true }, ''); held = true; } }
-  const onBack = () => { held = false; showing.back?.(); if (showing.back) holdBack(); };
+  // Scanning a label with the phone's own camera opens the app at #hive=14.
+  // It waits here until someone is signed in, then home() opens it.
+  let linked = null;
+  function takeLink() {
+    const { location } = doc.defaultView;
+    if (!location.hash.startsWith('#hive=')) return false;
+    linked = labelInHash(location.hash);
+    history.replaceState(history.state, '', location.pathname + location.search);
+    if (linked && me && showing.unsaved?.()) { linked = null; showing.say('Save this first, then scan the label again.'); } else if (linked && me && !me.must_change_password) home();
+    return true;
+  }
+  doc.defaultView.addEventListener('hashchange', takeLink);
+  const onBack = () => { if (takeLink()) return; held = false; showing.back?.(); if (showing.back) holdBack(); };
   doc.defaultView.addEventListener('popstate', onBack);
 
   // Runs a server call for a button: stops double presses, and turns a
@@ -301,6 +314,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
   /* ---- Home ---- */
 
   function home(message) {
+    if (linked) { const label = linked; linked = null; apiaries.openLabel(label); return; }
     const due = h('div', {});
     const using = store;
     const fill = async () => {
@@ -312,7 +326,9 @@ export async function startApp({ root, api, version, openStore, updates, device 
       due,
       h('div', { class: 'stack' },
         button('Apiaries', () => apiaries.list(), 'gold'),
+        button('Scan hive', () => labels.scan()),
         me.role === 'manager' && button('Lists', () => lists.lists()),
+        me.role === 'manager' && button('Print labels', () => labels.print()),
         me.role === 'manager' && button('Users', () => usersScreen()),
         button('Change password', () => passwordScreen(false)),
         !device.ios && installHelp(),
@@ -321,9 +337,10 @@ export async function startApp({ root, api, version, openStore, updates, device 
   }
 
   const ui = { h, button, field, form, submit, screen, working, Parser: doc.defaultView.DOMParser };
-  const ours = { store: () => store, me: () => me, home: () => home() };
+  const ours = { store: () => store, me: () => me, home: (message) => home(message) };
   const lists = listScreens(ui, ours);
   const apiaries = apiaryScreens(ui, { ...ours, locate: () => device.locate(), lists, device, getPhoto: (id) => api.getPhoto(id), window: doc.defaultView });
+  const labels = labelScreens(ui, { ...ours, device, window: doc.defaultView, openLabel: (label) => apiaries.openLabel(label) });
 
   /* ---- Users (managers) ---- */
 
@@ -413,6 +430,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
 
   /* ---- Start ---- */
 
+  takeLink();
   const saved = await api.savedUser();
   if (saved) {
     store = await openStore(saved);
@@ -425,5 +443,5 @@ export async function startApp({ root, api, version, openStore, updates, device 
       try { await enter(saved); } catch (e) { if (e.kind === 'signed-out') signInScreen({ text: 'Please sign in again.' }); else noInternet(saved); }
     }
   } else await signInScreen();
-  return { syncNow: () => sync?.run(), close: () => { stopSync(); doc.defaultView.removeEventListener('popstate', onBack); } };
+  return { syncNow: () => sync?.run(), close: () => { stopSync(); doc.defaultView.removeEventListener('popstate', onBack); doc.defaultView.removeEventListener('hashchange', takeLink); } };
 }

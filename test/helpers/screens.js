@@ -7,7 +7,7 @@ const { JSDOM } = require('jsdom');
 const base = { archived_at: null, created_at: '2026-01-01T00:00:00Z', changed_at: '2026-01-01T00:00:00Z', received_at: '2026-01-01T00:00:00Z' };
 
 // rows: { table: [records already on the phone] }
-async function openApp({ role = 'beekeeper', rows = {}, device = {}, server = {} } = {}) {
+async function openApp({ role = 'beekeeper', rows = {}, device = {}, server = {}, hash = '' } = {}) {
   const { startApp } = await import('../../src/app.js'); const { openStore } = await import('../../src/store.js');
   const { IDBFactory } = await import('fake-indexeddb'); const indexedDB = new IDBFactory();
   const me = { user_id: 'u1', display_name: 'Mia', role, active: true };
@@ -18,7 +18,7 @@ async function openApp({ role = 'beekeeper', rows = {}, device = {}, server = {}
   const api = { savedUser: async () => 'u1', savedEmail: async () => '', getMe: async () => me, listMembers: async () => [me, { user_id: 'u2', display_name: 'Ben' }],
     fetchPage: async () => [], send: async (t, r) => { sent.push([t, r]); return r; },
     sendPhoto: async (id, bytes) => { sent.push(['file', { id, size: bytes.byteLength }]); }, getPhoto: async () => { throw Object.assign(new Error('offline'), { kind: 'offline' }); }, ...server };
-  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>', { url: 'https://example.com/' }); const doc = dom.window.document;
+  const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>', { url: `https://example.com/${hash}` }); const doc = dom.window.document;
   // jsdom has no pictures: an address stands for one.
   let made = 0; dom.window.URL.createObjectURL = () => `blob:${made += 1}`; dom.window.URL.revokeObjectURL = () => {};
   await startApp({ root: doc.getElementById('app'), api, version: 'v', device, openStore: (id) => openStore(id, { indexedDB }) });

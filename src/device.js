@@ -1,3 +1,5 @@
+import jsQR from 'jsqr';
+
 // What the phone or computer itself offers: installing the app, keeping its
 // storage, and fetching new versions.
 
@@ -11,6 +13,7 @@ export function thisDevice(win = window) {
     ios: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && win.navigator.maxTouchPoints > 1),
     touch: win.navigator.maxTouchPoints > 0,
     shrink: (file) => shrink(file, win),
+    scan: (video, found) => scan(video, found, win),
     installed: win.navigator.standalone === true || win.matchMedia('(display-mode: standalone)').matches,
     onOffer(fn) { tell = fn; if (offer) fn(); },
     async install() { await offer?.prompt(); },
@@ -22,6 +25,31 @@ export function thisDevice(win = window) {
       );
     }),
   };
+}
+
+// Reads QR codes from the camera into found(text), until the function it
+// answers with is called or the video leaves the page. Pictures are looked at
+// on this device and never kept or sent.
+const LOOK = 640; // pixels across: plenty for a label, and quick on old phones
+async function scan(video, found, win) {
+  const stream = await win.navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } } });
+  let timer = null;
+  const stop = () => { win.clearTimeout(timer); timer = null; stream.getTracks().forEach((t) => t.stop()); video.srcObject = null; };
+  const canvas = win.document.createElement('canvas');
+  const pen = canvas.getContext('2d', { willReadFrequently: true });
+  const look = () => {
+    if (!video.isConnected) { stop(); return; }
+    timer = win.setTimeout(look, 150);
+    if (!video.videoWidth) return;
+    const scale = Math.min(1, LOOK / Math.max(video.videoWidth, video.videoHeight));
+    canvas.width = Math.round(video.videoWidth * scale); canvas.height = Math.round(video.videoHeight * scale);
+    pen.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const code = jsQR(pen.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, { inversionAttempts: 'dontInvert' });
+    if (code?.data) found(code.data);
+  };
+  try { video.srcObject = stream; await video.play(); } catch (e) { stop(); throw e; }
+  look();
+  return stop;
 }
 
 // Makes a photo small enough to send on weak signal: about 200 KB. Drawing it
