@@ -14,7 +14,7 @@ async function scanning({ role, hives, fail } = {}) { const c = camera(fail); co
 test('only our own labels are read', async () => {
   const { labelIn, linkFor } = await import('../src/labels.js');
   assert.equal(linkFor('14'), `${BASE}#hive=14`); for (const l of ['14', 'A 7/b', 'Whā#1']) assert.equal(labelIn(linkFor(l)), l);
-  for (const bad of ['14', 'https://example.com/#hive=14', `${BASE}`, `${BASE}#hive=`, `${BASE}#hive=%`, `${BASE}#hive=${'9'.repeat(51)}`, `https://manawamiere.github.io/Other/#hive=14`, `https://manawamiere.github.io.example.com/Manawa-Hives/#hive=14`, 'javascript:alert(1)', '']) assert.equal(labelIn(bad), null, bad);
+  for (const bad of ['14', 'https://example.com/#hive=14', `${BASE}`, `${BASE}#hive=`, `${BASE}#hive=%`, `${BASE}#hive=${'9'.repeat(51)}`, `https://manawamiere.github.io/Other/#hive=14`, `https://manawamiere.github.io/Manawa-Shed1/#hive=14`, `https://manawamiere.github.io.example.com/Manawa-Hives/#hive=14`, 'javascript:alert(1)', '']) assert.equal(labelIn(bad), null, bad);
 });
 test('a known label opens its hive and turns the camera off', async () => { const s = await scanning(); await s.hold(`${BASE}#hive=14`); assert.equal(s.title(), 'Hive 14'); assert.equal(s.camera.stopped, true); });
 test('an unused label offers to watch a hive, with the label filled in', async () => {
