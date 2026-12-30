@@ -7,8 +7,32 @@ const problem = (kind, message = kind) => Object.assign(new Error(message), { ki
 const isOffline = (e) => e?.name === 'AuthRetryableFetchError' || e?.name === 'FunctionsFetchError'
   || /failed to fetch|networkerror|load failed|fetch failed/i.test(e?.message || '');
 
+// What the database said, in words for the person who saved the record.
+export function explain(error) {
+  if (error.kind) return error;
+  if (isOffline(error)) return problem('offline');
+  const { code = '', message = '' } = error;
+  if (error.status === 401 || /^PGRST30[0-3]$/.test(code)) return problem('signed-out');
+  if (code === '42501') return problem('refused', /^Only a manager/.test(message) ? message : "You don't have permission to change this.");
+  if (code === '23505') {
+    if (message.includes('hive_hives_label_live')) return problem('refused', 'Another hive already has this label.');
+    if (message.includes('hive_apiaries_site_live')) return problem('refused', 'This site is already in the list.');
+    return problem('refused', 'This is already recorded.');
+  }
+  if (code === '23503') return problem('refused', "It belongs to a site or hive that hasn't been accepted yet.");
+  if (/^2[23]/.test(code)) return problem('refused', "Something in this record isn't allowed. Check it and save again.");
+  return error;
+}
+
 export function makeApi(client) {
   const session = async () => (await client.auth.getSession()).data.session;
+  // For anything that needs a login. Without this check a request would go
+  // out as a visitor, and "refused" would look like the record's fault.
+  async function login() {
+    const { data, error } = await client.auth.getSession();
+    if (data.session) return data.session;
+    throw problem(error && isOffline(error) ? 'offline' : 'signed-out');
+  }
   function check(error) {
     if (!error) return;
     if (isOffline(error)) throw problem('offline');
@@ -28,8 +52,7 @@ export function makeApi(client) {
     async signOut() { await client.auth.signOut({ scope: 'local' }); },
     async getEmail() { return (await session())?.user.email; },
     async getMe() {
-      const s = await session();
-      if (!s) throw problem(globalThis.navigator?.onLine === false ? 'offline' : 'signed-out');
+      const s = await login();
       const { data, error } = await client.from('hive_members')
         .select('user_id, display_name, role, active, must_change_password').eq('user_id', s.user.id).maybeSingle();
       check(error);
@@ -38,6 +61,24 @@ export function makeApi(client) {
     async listMembers() {
       const { data, error } = await client.from('hive_members').select('user_id, display_name, role, active');
       check(error);
+      return data;
+    },
+    // Adds or updates one record. Answers with the server's version, which is
+    // someone else's if theirs was newer.
+    async send(table, record) {
+      await login();
+      const { received_at, created_by, changed_by, ...row } = record; // the server decides these
+      const { data, error } = await client.from(table).upsert(row, { onConflict: 'id' }).select().single();
+      if (error) throw explain(error);
+      return data;
+    },
+    // The next rows after a point in time, oldest first. Empty means no more.
+    async fetchPage(table, after) {
+      await login();
+      const { data, error } = await client.from(table).select()
+        .or(`received_at.gt."${after.at}",and(received_at.eq."${after.at}",id.gt.${after.id})`)
+        .order('received_at').order('id').limit(1000);
+      if (error) throw explain(error);
       return data;
     },
     async users(body) {
