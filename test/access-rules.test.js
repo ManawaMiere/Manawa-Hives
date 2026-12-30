@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { freshDb, bareDb, USERS, uid, MIGRATIONS } = require('./helpers/db');
 
-const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts'];
+const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_photos', 'hive_lists'];
 const REFUSED = /permission denied|row-level security/;
 const C1 = uid(401);
 const A1 = uid(101), A2 = uid(102), H1 = uid(201), M1 = uid(301);
@@ -298,6 +298,7 @@ const objects = async (pg) => (await pg.query(`
   union all select 'ns ' || nspname from pg_namespace where nspname !~ '^pg_'
   union all select 'acl ' || defaclacl::text from pg_default_acl
   union all select 'col ' || table_name || '.' || column_name || ' ' || is_nullable || coalesce(column_default, '') from information_schema.columns where table_schema = 'public' and (table_name <> 'hive_hives' or column_name <> 'label_number')
+  union all select 'bucket ' || id from storage.buckets
   union all select 'pol ' || tablename || '.' || policyname || coalesce(qual, '') || coalesce(with_check, '') from pg_policies
   order by 1`)).rows.map((r) => r.o);
 
@@ -309,11 +310,15 @@ test('each migration changes nothing older, and its undo puts everything back', 
     const now = await objects(pg);
     const before = states.at(-1);
     for (const o of before) assert.ok(now.includes(o), `${m.name} changed: ${o}`);
-    for (const o of now.filter((x) => !before.includes(x))) assert.match(o, /hive_/);
+    for (const o of now.filter((x) => !before.includes(x))) assert.match(o, /hive[_-]/);
     states.push(now);
   }
   for (const m of [...MIGRATIONS].reverse()) {
     states.pop();
+    if (m.name.startsWith('003')) { // the photo store is removed by hand, in the dashboard
+      await assert.rejects(pg.exec(m.undo), /Delete the hive-photos store/); await pg.exec('rollback');
+      await pg.exec(`delete from storage.buckets where id = 'hive-photos'`);
+    }
     await pg.exec(m.undo);
     assert.deepEqual(await objects(pg), states.at(-1), m.name);
     // Left out of objects() because 002 is allowed to change it.
@@ -389,4 +394,78 @@ test('a hive needs a label or a description, and unlabelled hives do not clash',
     await assert.doesNotReject(add(q, uid(274), '15', null));
     await assert.rejects(add(q, uid(275), '15', 'other'), /hive_hives_label_live/);
   });
+});
+
+/* ---- Visits, treatments, feeds, photos and lists (003) ---- */
+
+const V1 = uid(501);
+// A good row for each table, and which roles may add, change someone else's,
+// and change their own.
+const FIELD = {
+  hive_visits: { row: { apiary_id: A1, visited_on: '2026-01-01' }, set: `notes = 'n'`, add: ['manager', 'beekeeper'], any: ['manager'], own: ['manager', 'beekeeper'] },
+  hive_treatments: { row: { apiary_id: A1, product: 'Strips', date_in: '2026-01-01' }, set: `date_out = '2026-02-01'`, add: ['manager', 'beekeeper'], any: ['manager', 'beekeeper'], own: ['manager', 'beekeeper'] },
+  hive_feeds: { row: { apiary_id: A1, feed: 'Syrup', fed_on: '2026-01-01' }, set: `note = 'n'`, add: ['manager', 'beekeeper'], any: ['manager'], own: ['manager', 'beekeeper'] },
+  hive_photos: { row: { apiary_id: A1, taken_at: '2026-01-01T00:00:00Z', bytes: 1000 }, set: `caption = 'n'`, add: ['manager', 'beekeeper'], any: ['manager'], own: ['manager', 'beekeeper'] },
+  hive_lists: { row: { kind: 'feed', name: 'Syrup' }, set: `name = 'Sugar'`, add: ['manager'], any: ['manager'], own: ['manager'] },
+};
+let next = 600;
+const put = (q, table, row) => { const r = { id: uid(next += 1), created_at: T0, changed_at: T0, ...row }; const k = Object.keys(r); return q(`insert into public.${table} (${k}) values (${k.map((_, i) => `$${i + 1}`)}) returning id`, Object.values(r)); };
+
+for (const [table, t] of Object.entries(FIELD)) {
+  test(`${table}: who can read, add and change`, async () => {
+    const db = await filled();
+    await db.as('manager', (q) => put(q, table, t.row));
+    for (const who of ['manager', 'beekeeper', 'viewer', 'outsider']) {
+      await db.as(who, async (q) => assert.equal(await rowsIn(q, table), who === 'outsider' ? 0 : 1, `${who} reads`));
+      assert.equal(await changed(db, who, table, t.set), t.any.includes(who) ? 1 : 0, `${who} changes another's`);
+    }
+    await db.owner(`truncate public.${table} cascade`);
+    for (const who of ['manager', 'beekeeper', 'viewer', 'outsider']) {
+      await db.owner(`truncate public.${table} cascade`);
+      if (!t.add.includes(who)) { await db.as(who, (q) => assert.rejects(put(q, table, t.row), REFUSED, `${who} adds`)); continue; }
+      await db.as(who, (q) => put(q, table, t.row));
+      assert.equal(await changed(db, who, table, t.set), t.own.includes(who) ? 1 : 0, `${who} changes own`);
+      assert.equal((await db.owner(`select created_by from public.${table}`))[0].created_by, USERS[who]);
+      if (who !== 'manager') await assert.rejects(changed(db, who, table, 'archived_at = now()'), /Only a manager can archive/);
+    }
+  });
+}
+test('impossible visits, treatments, feeds, photos and list entries are refused', async () => {
+  const db = await filled(); const CHECK = /check constraint|foreign key|out of range/;
+  const bad = [
+    ['hive_visits', { visited_on: '2099-01-01' }], ['hive_visits', { strength: 6 }], ['hive_visits', { strength: 0 }], ['hive_visits', { hives_checked: 2001 }], ['hive_visits', { queen: 'maybe' }], ['hive_visits', { brood: 'x' }],
+    ['hive_visits', { temper: 'x' }], ['hive_visits', { stores: 'x' }], ['hive_visits', { eggs: 'x' }], ['hive_visits', { problems: Array(21).fill('x') }], ['hive_visits', { apiary_id: uid(999) }], ['hive_visits', { hive_id: uid(999) }],
+    ['hive_treatments', { due_out: '2025-12-31' }], ['hive_treatments', { date_out: '2025-12-31' }], ['hive_treatments', { due_out: '2072-01-01' }], ['hive_treatments', { date_in: '2099-01-01' }], ['hive_treatments', { product: ' ' }], ['hive_treatments', { hives_treated: -1 }],
+    ['hive_feeds', { amount: 0 }], ['hive_feeds', { amount: 5 }], ['hive_feeds', { unit: 'buckets', amount: 1 }], ['hive_feeds', { feed: '' }], ['hive_photos', { bytes: 0 }], ['hive_photos', { bytes: 1048577 }], ['hive_photos', { visit_id: uid(999) }], ['hive_lists', { kind: 'x' }], ['hive_lists', { name: ' ' }],
+  ];
+  await db.as('manager', async (q) => { for (const [t, x] of bad) await assert.rejects(put(q, t, { ...FIELD[t].row, ...x }), CHECK, `${t} ${JSON.stringify(x)}`); });
+});
+test('a full visit to a single hive, with treatment, feed and photo, is accepted', async () => {
+  const db = await filled();
+  await db.as('beekeeper', async (q) => {
+    await put(q, 'hive_visits', { id: V1, apiary_id: A1, hive_id: H1, visited_on: '2026-01-01', hives_checked: 1, problems: ['Weak', 'Mites'], queen: 'seen', eggs: 'yes', brood: 'patchy', strength: 3, temper: 'calm', stores: 'low', notes: 'n' });
+    await put(q, 'hive_treatments', { apiary_id: A1, hive_id: H1, visit_id: V1, product: 'Strips', batch: 'B1', hives_treated: 1, date_in: '2026-01-01', due_out: '2026-02-26' });
+    await put(q, 'hive_feeds', { apiary_id: A1, hive_id: H1, visit_id: V1, feed: 'Syrup', amount: 2.5, unit: 'L', hives_fed: 1, fed_on: '2026-01-01' });
+    await put(q, 'hive_photos', { apiary_id: A1, hive_id: H1, visit_id: V1, taken_at: T0, bytes: 200000 });
+  });
+});
+test('the same list entry cannot be added twice, unless the first is archived', async () => {
+  const db = await filled();
+  await db.as('manager', async (q) => {
+    await put(q, 'hive_lists', FIELD.hive_lists.row); await assert.rejects(put(q, 'hive_lists', { kind: 'feed', name: ' syrup ' }), /hive_lists_live/); await put(q, 'hive_lists', { kind: 'treatment', name: 'Syrup' });
+    await q(`update public.hive_lists set archived_at = now(), changed_at = now() where kind = 'feed'`); await assert.doesNotReject(put(q, 'hive_lists', FIELD.hive_lists.row));
+  });
+});
+test('photo files: private, members only, right names only, never replaced or deleted, other stores untouched', async () => {
+  const db = await filled(); const name = `${V1}.jpg`;
+  const [b] = await db.owner(`select * from storage.buckets where id = 'hive-photos'`); assert.deepEqual([b.public, Number(b.file_size_limit), b.allowed_mime_types], [false, 1048576, ['image/jpeg']]);
+  const add = (q, n = name, bucket = 'hive-photos') => q(`insert into storage.objects (bucket_id, name) values ($1, $2)`, [bucket, n]);
+  const seen = async (q) => (await q(`select count(*)::int n from storage.objects`))[0].n;
+  for (const who of ['viewer', 'outsider']) await db.as(who, (q) => assert.rejects(add(q), /row-level security/, who));
+  await db.asVisitor((q) => assert.rejects(add(q), /row-level security/));
+  await db.as('beekeeper', async (q) => { await add(q); for (const n of ['x.jpg', `a/${name}`, `${V1}.png`, `${V1}.jpg.exe`]) await assert.rejects(add(q, n), /row-level security/, n); await assert.rejects(add(q, uid(502) + '.jpg', 'someone-elses'), /row-level security/); });
+  for (const who of ['manager', 'beekeeper2', 'viewer']) await db.as(who, async (q) => { assert.equal(await seen(q), 1, who); assert.equal((await q(`update storage.objects set name = 'z' returning id`)).length, 0); assert.equal((await q('delete from storage.objects returning id')).length, 0); });
+  await db.as('outsider', async (q) => assert.equal(await seen(q), 0)); await db.asVisitor(async (q) => assert.equal(await seen(q), 0));
+  await db.owner(`insert into storage.objects (bucket_id, name) values ('someone-elses', 'secret')`); await db.as('manager', async (q) => assert.equal(await seen(q), 1));
+  await db.owner('update public.hive_members set active = false where user_id = $1', [USERS.viewer]); await db.as('viewer', async (q) => assert.equal(await seen(q), 0));
 });
