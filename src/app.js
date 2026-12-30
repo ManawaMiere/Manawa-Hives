@@ -5,6 +5,7 @@
 // All text goes in as text (never innerHTML), so a name typed by one person
 // can't run as code on someone else's phone.
 
+import { apiaryScreens } from './apiaries.js';
 import { makeSync } from './sync.js';
 
 const ROLES = {
@@ -31,7 +32,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
   let stopSync = () => {};
   let updateReady = false;
   let installOffered = false;
-  let showing = '';   // name of the current screen, for refreshing it
+  let showing = {};   // the current screen: { name, back, refresh }
   let serial = 0; // unique ids for labels
 
   /* ---- Building blocks ---- */
@@ -47,10 +48,10 @@ export async function startApp({ root, api, version, openStore, updates, device 
     return el;
   }
   const button = (label, onclick, kind = '', extra = {}) => h('button', { type: 'button', class: `btn ${kind}`, onclick, ...extra }, label);
-  function field(label, props = {}) {
+  function field(label, props = {}, tag = 'input') {
     const id = `f${++serial}`;
-    const input = h('input', { id, ...props });
-    return { input, el: h('div', { class: 'field' }, h('label', { for: id }, label), input) };
+    const input = h(tag, { id, ...props });
+    return { input, el: h('div', { class: `field ${props.type || ''}` }, h('label', { for: id }, label), input) };
   }
   // Password box with a Show button: gloves and small keys make typing blind hard.
   function passwordField(label, autocomplete) {
@@ -76,16 +77,27 @@ export async function startApp({ root, api, version, openStore, updates, device 
     h('path', { d: 'M24 3 42 13.5v21L24 45 6 34.5v-21z' }), h('path', { d: 'M24 14 33 19.2v10.4L24 34.8 15 29.6V19.2z', class: 'cell' }));
 
   // Replaces the whole screen. "message" is shown at the top and read out by
-  // screen readers.
-  function screen(title, content, { message, back, narrow, name = '' } = {}) {
-    showing = name;
+  // screen readers. "back" is where Back goes, "typing" asks before leaving a
+  // changed form, and "refresh" runs when sync brings something new.
+  function screen(title, content, { message, back, narrow, name = '', typing, refresh } = {}) {
+    let touched = false;
+    if (typing) content.addEventListener('input', () => { touched = true; });
+    const leaveBar = h('div', {});
+    const goBack = back && (() => {
+      if (!touched) { back(); return; }
+      const stay = button('Keep editing', () => leaveBar.replaceChildren());
+      leaveBar.replaceChildren(h('div', { class: 'card ask' }, h('p', {}, "You haven't saved this."), stay, button('Leave without saving', () => back(), 'danger')));
+      stay.focus();
+    });
+    showing = { name, back: goBack, refresh };
+    if (back) holdBack();
     const note = h('div', { class: 'note', role: 'status' });
     const say = (text, good) => { note.textContent = text || ''; note.className = `note${text ? ' on' : ''}${good ? ' good' : ''}`; if (text) note.scrollIntoView?.({ block: 'center' }); };
     const heading = h('h1', { tabindex: '-1' }, title);
     root.replaceChildren(
       h('header', {}, mark(), h('div', { class: 'brand' }, h('b', {}, 'MANAWA'), h('span', {}, 'Hives')), me && statusButton()),
       updateBar(),
-      h('main', { class: narrow ? 'narrow' : '' }, back && button('Back', back, 'back'), heading, note, content),
+      h('main', { class: narrow ? 'narrow' : '' }, back && button('Back', goBack, 'back'), leaveBar, heading, note, content),
       h('footer', {}, `Manawa Hives · ${version}`));
     heading.focus();
     doc.scrollingElement && (doc.scrollingElement.scrollTop = 0);
@@ -111,7 +123,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
       button('Update', () => updates.apply())]);
   }
   updates?.onReady(() => { updateReady = true; root.querySelector('.update')?.replaceWith(updateBar()); });
-  device.onOffer?.(() => { installOffered = true; if (showing === 'home') home(); });
+  device.onOffer?.(() => { installOffered = true; if (showing.name === 'home') home(); });
 
   // iPhone keeps an installed app's records apart from Safari's, so this has
   // to happen before anyone starts recording.
@@ -149,6 +161,15 @@ export async function startApp({ root, api, version, openStore, updates, device 
       })));
     screen('Sending', content, { message, back: () => home(), narrow: true, name: 'sending' });
   }
+
+  // The phone's own back button closes a web app unless there is something in
+  // the page history to go back to. Keep one spare entry while a screen has
+  // somewhere to go back to, and use it up when the button is pressed.
+  const { history } = doc.defaultView;
+  let held = false;
+  function holdBack() { if (!held) { history.pushState({ hives: true }, ''); held = true; } }
+  const onBack = () => { held = false; showing.back?.(); if (showing.back) holdBack(); };
+  doc.defaultView.addEventListener('popstate', onBack);
 
   // Runs a server call for a button: stops double presses, and turns a
   // failure into a message instead of a stuck screen.
@@ -190,6 +211,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
     const before = me; me = now;
     if (now.must_change_password && !before.must_change_password) passwordScreen(true);
     else if (now.role !== before.role) home();
+    else showing.refresh?.();
   }
 
   // Signs out. Unsent records stay on the device for next time. Everything
@@ -276,14 +298,17 @@ export async function startApp({ root, api, version, openStore, updates, device 
 
   function home(message) {
     screen(`Kia ora, ${me.display_name}`, h('div', {},
-      h('div', { class: 'card' }, h('p', { class: 'you' }, 'Signed in as ', h('b', {}, ROLES[me.role][0])),
-        h('p', { class: 'hint' }, 'Apiaries and hives are coming in the next version.')),
+      h('div', { class: 'card' }, h('p', { class: 'you' }, 'Signed in as ', h('b', {}, ROLES[me.role][0]))),
       h('div', { class: 'stack' },
-        me.role === 'manager' && button('Users', () => usersScreen(), 'gold'),
+        button('Apiaries', () => apiaries.list(), 'gold'),
+        me.role === 'manager' && button('Users', () => usersScreen()),
         button('Change password', () => passwordScreen(false)),
         !device.ios && installHelp(),
         button('Sign out', () => askToLeave(), 'plain'))), { message, narrow: true, name: 'home' });
   }
+
+  const apiaries = apiaryScreens({ h, button, field, form, submit, screen, working },
+    { store: () => store, me: () => me, home: () => home(), locate: () => device.locate() });
 
   /* ---- Users (managers) ---- */
 
@@ -385,5 +410,5 @@ export async function startApp({ root, api, version, openStore, updates, device 
       try { await enter(saved); } catch (e) { if (e.kind === 'signed-out') signInScreen({ text: 'Please sign in again.' }); else noInternet(saved); }
     }
   } else await signInScreen();
-  return { syncNow: () => sync?.run(), close: () => stopSync() };
+  return { syncNow: () => sync?.run(), close: () => { stopSync(); doc.defaultView.removeEventListener('popstate', onBack); } };
 }

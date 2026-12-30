@@ -1,0 +1,178 @@
+// The apiary screens: the list, one site, counting hives, and changing sites.
+// Everything is read from and saved to this device; sync does the sending.
+import { byNewest, currentCounts, distanceKm, isoDay, matches, placed, readGps, same, sayDay, sayDistance, sayHives, sortSites } from './sites.js';
+
+const SITES = 'hive_apiaries';
+const COUNTS = 'hive_counts';
+const HIVEHUB = 'https://hivehub.afb.org.nz/s/';
+
+// ui: the shared building blocks from app.js. app: { store, me, home, locate }.
+export function apiaryScreens(ui, app) {
+  const { h, button, field, form, submit, screen, working } = ui;
+  // Kept while moving between the list and a site.
+  const view = { search: '', all: false, from: null };
+
+  const canCount = () => app.me().role !== 'viewer';
+  const isManager = () => app.me().role === 'manager';
+  const link = (label, href, extra = {}) => h('a', { class: 'btn', href, target: '_blank', rel: 'noopener noreferrer', ...extra }, label);
+  const blank = (text) => text.trim() || null;
+
+  /* ---- The list ---- */
+
+  async function list(message) {
+    const rows = h('ul', { class: 'people' });
+    const search = field('Search', { type: 'search', autocomplete: 'off', placeholder: 'Name, number or source' });
+    search.input.value = view.search;
+    search.input.addEventListener('input', () => { view.search = search.input.value; fill(); });
+
+    const near = button(view.from ? 'Sort by name' : 'Nearest first', () => working(near, say, async () => {
+      if (view.from) view.from = null;
+      else {
+        try { view.from = await app.locate(); } catch { say("Could not get your location. Check that location is turned on for this app."); return; }
+      }
+      near.textContent = view.from ? 'Sort by name' : 'Nearest first';
+      await fill();
+    }));
+    const all = button('', () => { view.all = !view.all; fill(); });
+
+    async function fill() {
+      const [sites, counts] = await Promise.all([app.store().list(SITES), app.store().list(COUNTS)]);
+      const now = currentCounts(counts);
+      const known = sites.filter((s) => isManager() || !s.archived_at);
+      const wide = view.all || view.search.trim();
+      const shown = sortSites(known.filter((s) => (wide || (s.active && !s.archived_at)) && matches(s, view.search)), view.from);
+      all.textContent = view.all ? 'Show sites in use' : 'Show all sites';
+      rows.replaceChildren(...shown.map((s) => {
+        const count = now.get(s.id);
+        const off = s.archived_at ? 'Archived' : !s.active && 'Not in use';
+        return h('li', {}, h('button', { type: 'button', class: `person site${off ? ' off' : ''}`, 'aria-label': s.site_name, onclick: () => site(s.id) },
+          h('span', {}, h('span', { class: 'name' }, s.site_name), h('small', {}, `${s.apiary_number} · ${s.source}`)),
+          h('span', { class: 'facts' }, off ? h('span', { class: 'tag' }, off) : h('b', {}, count ? sayHives(count.hive_count) : 'Not counted yet'),
+            h('small', {}, [view.from && placed(s) && sayDistance(distanceKm(view.from, s)), count && sayDay(count.counted_on)].filter(Boolean).join(' · ')))));
+      }));
+      if (!shown.length) {
+        rows.append(h('li', { class: 'hint' }, known.length
+          ? (view.search.trim() ? 'No sites match.' : 'No sites in use. Press Show all sites.')
+          : `No sites yet.${isManager() ? ' Add your first one.' : ' A manager adds them.'}`));
+      }
+    }
+    const say = screen('Apiaries', h('div', {}, isManager() && button('Add site', () => edit(null), 'gold'),
+      h('div', { class: 'tools' }, search.el, near), rows, all), { message, back: () => app.home(), name: 'apiaries', refresh: fill });
+    await fill();
+  }
+
+  /* ---- One site ---- */
+
+  async function site(id, message) {
+    const s = await app.store().get(SITES, id);
+    const counts = (await app.store().list(COUNTS)).filter((c) => c.apiary_id === id && !c.archived_at).sort(byNewest);
+    const team = new Map(((await app.store().meta('members')) || []).map((m) => [m.user_id, m.display_name]));
+    const by = (c) => (c.created_by ? team.get(c.created_by) : app.me().display_name);
+    const [latest] = counts;
+    const fact = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
+    const tel = s.landowner_phone && h('a', { href: `tel:${s.landowner_phone.replace(/[^\d+]/g, '')}` }, s.landowner_phone);
+
+    // A count can be corrected by whoever made it, or a manager.
+    const countRow = (c) => {
+      const what = `${sayHives(c.hive_count)}, ${sayDay(c.counted_on)}`;
+      const mine = isManager() || (canCount() && (!c.created_by || c.created_by === app.me().user_id));
+      return h('li', {}, h('span', {}, h('b', {}, sayHives(c.hive_count)), h('small', {}, [sayDay(c.counted_on), by(c), c.note].filter(Boolean).join(' · '))),
+        mine && button('Correct', () => count(s, c), 'small', { 'aria-label': `Correct ${what}` }));
+    };
+    const older = counts.slice(1, 6);
+
+    const actions = h('div', { class: 'stack' });
+    const showActions = () => actions.replaceChildren(...[
+      button('Change site', () => edit(s)),
+      s.archived_at
+        ? button('Restore site', async () => { await app.store().save(SITES, { id, archived_at: null }); site(id, { text: 'Site restored.', good: true }); })
+        : button('Archive site', () => {
+          const yes = button('Yes, archive it', async () => {
+            await app.store().save(SITES, { id, archived_at: new Date().toISOString() });
+            list({ text: `${s.site_name} is archived.`, good: true });
+          }, 'danger');
+          actions.replaceChildren(h('div', { class: 'card ask' }, h('p', {}, `${s.site_name} will be hidden from everyone but managers. Its records are kept, and you can restore it.`),
+            yes, button('Cancel', showActions, 'plain')));
+          yes.focus();
+        }, 'danger')]);
+
+    screen(s.site_name, h('div', {},
+      h('p', { class: 'under' }, `${s.apiary_number} · ${s.source}`, s.archived_at ? h('span', { class: 'tag' }, 'Archived') : !s.active && h('span', { class: 'tag' }, 'Not in use')),
+      h('div', { class: 'card' }, h('p', { class: 'big' }, latest ? sayHives(latest.hive_count) : 'Not counted yet'),
+        latest && h('ul', { class: 'counts' }, countRow(latest)),
+        canCount() && !s.archived_at && button('Add count', () => count(s, null), 'gold')),
+      h('div', { class: 'pair' },
+        placed(s) && link('Directions', `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`), link('Open HiveHub', HIVEHUB)),
+      h('dl', { class: 'card' }, [fact('Access', s.access_notes), fact('Landowner', s.landowner_name), fact('Phone', tel), fact('Address', s.address),
+        fact('GPS', placed(s) ? `${s.lat}, ${s.lng}` : 'Not set'), fact('HiveHub', s.hivehub_ref)].filter(Boolean).flat()),
+      older.length > 0 && h('div', { class: 'card' }, h('h2', {}, 'Earlier counts'), h('ul', { class: 'counts' }, older.map(countRow))),
+      isManager() && actions), { message, back: () => list(), narrow: true });
+    if (isManager()) showActions();
+  }
+
+  function count(s, existing) {
+    const number = field('Number of hives', { type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: '5' });
+    const day = field('Date counted', { type: 'date', max: isoDay() });
+    const note = field('Note', { autocomplete: 'off', maxlength: '2000' });
+    number.input.value = existing ? existing.hive_count : '';
+    day.input.value = existing ? existing.counted_on : isoDay();
+    note.input.value = existing?.note || '';
+    const go = submit('Save count');
+    const say = screen(existing ? 'Correct count' : 'Add count', form(() => {
+      const typed = number.input.value.trim();
+      if (!/^\d+$/.test(typed) || Number(typed) > 2000) return say('Enter a whole number from 0 to 2000.');
+      if (!day.input.value) return say('Enter the date counted.');
+      if (day.input.value > isoDay()) return say("The date can't be in the future.");
+      return working(go, say, async () => {
+        await app.store().save(COUNTS, { ...(existing && { id: existing.id }), apiary_id: s.id, hive_count: Number(typed), counted_on: day.input.value, note: blank(note.input.value) });
+        await site(s.id, { text: 'Saved.', good: true });
+      });
+    }, h('p', { class: 'hint' }, s.site_name), number.el, day.el, note.el, go), { back: () => site(s.id), narrow: true, typing: true });
+  }
+
+  /* ---- Managers: adding and changing sites ---- */
+
+  async function edit(s) {
+    const others = (await app.store().list(SITES)).filter((o) => o.id !== s?.id && !o.archived_at);
+    const box = (label, key, props) => { const f = field(label, { autocomplete: 'off', ...props }); f.input.value = s?.[key] ?? ''; return f; };
+    const source = box('Source', 'source', { maxlength: '200', list: 'sources' });
+    const number = box('Apiary number', 'apiary_number', { maxlength: '50' });
+    const name = box('Site name', 'site_name', { maxlength: '200' });
+    const gps = field('GPS', { autocomplete: 'off', placeholder: '-38.5012, 177.1034' });
+    if (s && placed(s)) gps.input.value = `${s.lat}, ${s.lng}`;
+    const gpsNote = h('p', { class: 'hint', role: 'status' });
+    const notes = field('Access notes', { maxlength: '5000', rows: '3' }, 'textarea');
+    notes.input.value = s?.access_notes || '';
+    const owner = box('Landowner', 'landowner_name', { maxlength: '200' });
+    const phone = box('Landowner phone', 'landowner_phone', { type: 'tel', maxlength: '50' });
+    const address = box('Address', 'address', { maxlength: '500' });
+    const ref = box('HiveHub reference', 'hivehub_ref', { maxlength: '100' });
+    const inUse = field('In use', { type: 'checkbox', checked: s ? s.active : true });
+    const here = button('Use my location', () => working(here, say, async () => {
+      gpsNote.textContent = '';
+      try {
+        const at = await app.locate();
+        gps.input.value = `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`; // five places is about a metre
+        gpsNote.textContent = `Accurate to within ${Math.round(at.accuracy)} m. Stand at the hives when you press it.`;
+      } catch { say("Could not get your location. Check that location is turned on for this app."); }
+    }));
+    const go = submit('Save site');
+    const say = screen(s ? 'Change site' : 'Add site', form(() => {
+      const row = { source: source.input.value.trim(), apiary_number: number.input.value.trim(), site_name: name.input.value.trim() };
+      if (Object.values(row).some((v) => !v)) return say('Enter the source, apiary number and site name.');
+      if (others.some((o) => Object.keys(row).every((k) => same(o[k], row[k])))) return say('This site is already in the list.');
+      const at = readGps(gps.input.value);
+      if (at.error) return say(at.error);
+      return working(go, say, async () => {
+        const saved = await app.store().save(SITES, { ...(s && { id: s.id }), ...row, ...at, access_notes: blank(notes.input.value), landowner_name: blank(owner.input.value),
+          landowner_phone: blank(phone.input.value), address: blank(address.input.value), hivehub_ref: blank(ref.input.value), active: inUse.input.checked });
+        await site(saved.id, { text: 'Saved.', good: true });
+      });
+    }, h('p', { class: 'hint' }, 'Use the same source, number and name as Harvest Decs, so harvests match up.'),
+    source.el, h('datalist', { id: 'sources' }, [...new Set(others.map((o) => o.source))].sort().map((v) => h('option', { value: v }))), number.el, name.el,
+    gps.el, here, gpsNote, notes.el, owner.el, phone.el, address.el, ref.el, inUse.el, go),
+    { back: () => (s ? site(s.id) : list()), narrow: true, typing: true });
+  }
+
+  return { list };
+}

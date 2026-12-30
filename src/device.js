@@ -12,6 +12,13 @@ export function thisDevice(win = window) {
     installed: win.navigator.standalone === true || win.matchMedia('(display-mode: standalone)').matches,
     onOffer(fn) { tell = fn; if (offer) fn(); },
     async install() { await offer?.prompt(); },
+    // Used on this device only: nothing here saves or sends it.
+    locate: () => new Promise((ok, no) => {
+      win.navigator.geolocation.getCurrentPosition(
+        ({ coords }) => ok({ lat: coords.latitude, lng: coords.longitude, accuracy: coords.accuracy }), no,
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 },
+      );
+    }),
   };
 }
 
