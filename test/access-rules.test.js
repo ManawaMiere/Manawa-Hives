@@ -3,11 +3,11 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('fs');
-const { freshDb, bareDb, USERS, uid, MIGRATION, UNDO } = require('./helpers/db');
+const { freshDb, bareDb, USERS, uid, MIGRATIONS } = require('./helpers/db');
 
-const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes'];
+const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts'];
 const REFUSED = /permission denied|row-level security/;
+const C1 = uid(401);
 const A1 = uid(101), A2 = uid(102), H1 = uid(201), M1 = uid(301);
 const T0 = '2026-01-01T00:00:00Z', T1 = '2026-01-02T00:00:00Z', T2 = '2026-01-03T00:00:00Z';
 
@@ -20,6 +20,9 @@ const addHive = (q, id = H1, label = '14') => q(
 const addMove = (q, id = M1) => q(
   `insert into public.hive_moves (id, created_at, changed_at, hive_id, from_apiary_id, to_apiary_id, moved_on)
    values ($1, $2, $2, $3, $4, $5, '2026-01-01')`, [id, T0, H1, A1, A2]);
+const addCount = (q, id = C1, n = 40, on = '2026-01-01') => q(
+  `insert into public.hive_counts (id, created_at, changed_at, apiary_id, hive_count, counted_on)
+   values ($1, $2, $2, $3, $4, $5)`, [id, T0, A1, n, on]);
 const rowsIn = async (q, t) => (await q(`select count(*)::int n from public.${t}`))[0].n;
 
 // Two apiaries, one hive and one move, all made by the manager, plus one
@@ -27,7 +30,7 @@ const rowsIn = async (q, t) => (await q(`select count(*)::int n from public.${t}
 async function filled() {
   const db = await freshDb();
   await db.as('manager', async (q) => {
-    await addApiary(q, A1); await addApiary(q, A2, 'Other Site', 'X2'); await addHive(q); await addMove(q);
+    await addApiary(q, A1); await addApiary(q, A2, 'Other Site', 'X2'); await addHive(q); await addMove(q); await addCount(q);
     await q(`update public.hive_hives set notes = 'first', changed_at = $1`, [T1]);
   });
   return db;
@@ -65,13 +68,14 @@ test('a member switched off loses access on the next request', async () => {
 /* ---- Reading ---- */
 
 for (const who of ['manager', 'beekeeper', 'viewer']) {
-  test(`${who} can read members, apiaries, hives and moves`, async () => {
+  test(`${who} can read members, apiaries, hives, moves and counts`, async () => {
     const db = await filled();
     await db.as(who, async (q) => {
       assert.equal(await rowsIn(q, 'hive_members'), 4);
       assert.equal(await rowsIn(q, 'hive_apiaries'), 2);
       assert.equal(await rowsIn(q, 'hive_hives'), 1);
       assert.equal(await rowsIn(q, 'hive_moves'), 1);
+      assert.equal(await rowsIn(q, 'hive_counts'), 1);
       assert.equal(await rowsIn(q, 'hive_changes'), who === 'manager' ? 1 : 0);
     });
   });
@@ -293,17 +297,29 @@ const objects = async (pg) => (await pg.query(`
   union all select 'fn ' || n.nspname || '.' || p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
   union all select 'ns ' || nspname from pg_namespace where nspname !~ '^pg_'
   union all select 'acl ' || defaclacl::text from pg_default_acl
+  union all select 'col ' || table_name || '.' || column_name || ' ' || is_nullable || coalesce(column_default, '') from information_schema.columns where table_schema = 'public' and (table_name <> 'hive_hives' or column_name <> 'label_number')
+  union all select 'pol ' || tablename || '.' || policyname || coalesce(qual, '') || coalesce(with_check, '') from pg_policies
   order by 1`)).rows.map((r) => r.o);
 
-test('applying changes nothing that already existed, and undo removes every hive object', async () => {
+test('each migration changes nothing older, and its undo puts everything back', async () => {
   const pg = await bareDb();
-  const before = await objects(pg);
-  await pg.exec(fs.readFileSync(MIGRATION, 'utf8'));
-  const during = await objects(pg);
-  for (const o of before) assert.ok(during.includes(o), `changed: ${o}`);
-  for (const o of during.filter((x) => !before.includes(x))) assert.match(o, /hive_/);
-  await pg.exec(fs.readFileSync(UNDO, 'utf8'));
-  assert.deepEqual(await objects(pg), before);
+  const states = [await objects(pg)];
+  for (const m of MIGRATIONS) {
+    await pg.exec(m.up);
+    const now = await objects(pg);
+    const before = states.at(-1);
+    for (const o of before) assert.ok(now.includes(o), `${m.name} changed: ${o}`);
+    for (const o of now.filter((x) => !before.includes(x))) assert.match(o, /hive_/);
+    states.push(now);
+  }
+  for (const m of [...MIGRATIONS].reverse()) {
+    states.pop();
+    await pg.exec(m.undo);
+    assert.deepEqual(await objects(pg), states.at(-1), m.name);
+    // Left out of objects() because 002 is allowed to change it.
+    const [label] = (await pg.query(`select is_nullable from information_schema.columns where table_name = 'hive_hives' and column_name = 'label_number'`)).rows;
+    if (label) assert.equal(label.is_nullable, m.name.startsWith('002') ? 'NO' : 'YES', 'label rule after undo');
+  }
   assert.equal((await pg.query('select count(*)::int n from public.honey_records')).rows[0].n, 1);
 });
 
@@ -319,4 +335,58 @@ test('row level security is on for every hive table, and visitors hold no permis
     union all select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'hive_private' and has_function_privilege('anon', p.oid, 'execute')`);
   assert.deepEqual(leaks, []);
+});
+
+/* ---- Hive counts, and hives that need watching (002) ---- */
+
+test('counts: managers and beekeepers add, viewers do not', async () => {
+  const db = await filled();
+  await db.as('manager', (q) => assert.doesNotReject(addCount(q, uid(410))));
+  await db.as('beekeeper', (q) => assert.doesNotReject(addCount(q, uid(411))));
+  await db.as('viewer', (q) => assert.rejects(addCount(q, uid(412)), REFUSED));
+  await db.as('outsider', (q) => assert.rejects(addCount(q, uid(413)), REFUSED));
+});
+
+test('counts: a manager changes any, a beekeeper only their own, a viewer none', async () => {
+  const db = await filled();
+  assert.equal(await changed(db, 'beekeeper', 'hive_counts', 'hive_count = 41'), 0);
+  assert.equal(await changed(db, 'viewer', 'hive_counts', 'hive_count = 41'), 0);
+  assert.equal(await changed(db, 'manager', 'hive_counts', 'hive_count = 41'), 1);
+  await db.as('beekeeper', (q) => addCount(q, uid(414)));
+  assert.equal(await changed(db, 'beekeeper', 'hive_counts', 'hive_count = 42'), 1);
+  await assert.rejects(changed(db, 'beekeeper', 'hive_counts', 'archived_at = now()'), /Only a manager can archive/);
+});
+
+test('counts: the login is recorded and the old number is kept', async () => {
+  const db = await filled();
+  await db.owner('truncate public.hive_changes');
+  await changed(db, 'manager', 'hive_counts', 'hive_count = 39');
+  const [c] = await db.owner('select table_name, old_row from public.hive_changes');
+  assert.equal(c.table_name, 'hive_counts'); assert.equal(c.old_row.hive_count, 40);
+  assert.equal((await db.owner('select created_by from public.hive_counts'))[0].created_by, USERS.manager);
+});
+
+test('counts: impossible numbers and dates are refused, zero is fine', async () => {
+  const db = await filled();
+  const CHECK = /check constraint|out of range/;
+  await db.as('beekeeper', async (q) => {
+    await assert.rejects(addCount(q, uid(420), -1), CHECK);
+    await assert.rejects(addCount(q, uid(421), 2001), CHECK);
+    await assert.rejects(addCount(q, uid(422), 10, '2099-01-01'), CHECK);
+    await assert.doesNotReject(addCount(q, uid(423), 0));
+  });
+});
+
+test('a hive needs a label or a description, and unlabelled hives do not clash', async () => {
+  const db = await filled();
+  const add = (q, id, label, about) => q(
+    `insert into public.hive_hives (id, label_number, description, apiary_id, watching, watch_reason) values ($1, $2, $3, $4, true, 'weak')`, [id, label, about, A1]);
+  await db.as('beekeeper', async (q) => {
+    await assert.rejects(add(q, uid(270), null, null), /hive_hives_named/);
+    await assert.rejects(add(q, uid(271), null, '  '), /check constraint/);
+    await assert.doesNotReject(add(q, uid(272), null, 'second from the gate'));
+    await assert.doesNotReject(add(q, uid(273), null, 'second from the gate'));
+    await assert.doesNotReject(add(q, uid(274), '15', null));
+    await assert.rejects(add(q, uid(275), '15', 'other'), /hive_hives_label_live/);
+  });
 });

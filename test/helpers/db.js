@@ -10,8 +10,12 @@ const path = require('path');
 const { PGlite } = require('@electric-sql/pglite');
 
 const SQL = path.join(__dirname, '..', '..', 'supabase');
-const MIGRATION = path.join(SQL, 'migrations', '001_hive_core.sql');
-const UNDO = path.join(SQL, 'undo', '001_hive_core_undo.sql');
+// Every migration in order, each with the script that undoes it.
+const MIGRATIONS = fs.readdirSync(path.join(SQL, 'migrations')).filter((f) => f.endsWith('.sql')).sort().map((f) => ({
+  name: f.replace('.sql', ''),
+  up: fs.readFileSync(path.join(SQL, 'migrations', f), 'utf8'),
+  undo: fs.readFileSync(path.join(SQL, 'undo', f.replace('.sql', '_undo.sql')), 'utf8'),
+}));
 
 const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const USERS = { manager: uid(1), beekeeper: uid(2), beekeeper2: uid(3), viewer: uid(4), outsider: uid(5) };
@@ -47,7 +51,7 @@ async function runAs(pg, role, userId, fn) {
 
 async function freshDb() {
   const pg = await bareDb();
-  await pg.exec(fs.readFileSync(MIGRATION, 'utf8'));
+  for (const m of MIGRATIONS) await pg.exec(m.up);
   const add = (name, role) => pg.query(
     'insert into public.hive_members (user_id, display_name, role) values ($1, $2, $3)', [USERS[name], name, role]);
   await add('manager', 'manager'); await add('beekeeper', 'beekeeper');
@@ -61,4 +65,4 @@ async function freshDb() {
   };
 }
 
-module.exports = { freshDb, bareDb, USERS, uid, MIGRATION, UNDO };
+module.exports = { freshDb, bareDb, USERS, uid, MIGRATIONS };
