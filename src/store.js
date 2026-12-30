@@ -12,7 +12,7 @@
 
 // Parents before children: also the order they are sent in, because the
 // server refuses a hive whose site it hasn't seen.
-export const TABLES = ['hive_apiaries', 'hive_hives', 'hive_counts', 'hive_moves'];
+export const TABLES = ['hive_apiaries', 'hive_hives', 'hive_counts', 'hive_moves', 'hive_visits', 'hive_lists'];
 
 const known = (table) => { if (!TABLES.includes(table)) throw new Error(`Unknown table: ${table}`); };
 const wait = (request) => new Promise((ok, no) => { request.onsuccess = () => ok(request.result); request.onerror = () => no(request.error); });

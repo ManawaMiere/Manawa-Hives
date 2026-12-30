@@ -1,6 +1,6 @@
 {
   "name": "manawa-hives",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Hive records for the field. Code only: never put apiary names, GPS, people or emails in this repository.",
   "scripts": {
@@ -16,5 +16,5 @@
     "fflate": "0.8.4",
     "jsdom": "31.3.0"
   },
-  "buildDate": "2026-12-30"
+  "buildDate": "2026-12-31"
 }

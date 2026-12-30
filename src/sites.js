@@ -1,7 +1,8 @@
 // Working things out about sites. No screens and no storage in here.
 
 // Newest date first; for the same day, the one entered last.
-export const byNewest = (a, b) => b.counted_on.localeCompare(a.counted_on) || b.created_at.localeCompare(a.created_at);
+export const byDay = (day) => (a, b) => b[day].localeCompare(a[day]) || b.created_at.localeCompare(a.created_at);
+export const byNewest = byDay('counted_on');
 
 export function currentCounts(counts) {
   const now = new Map();

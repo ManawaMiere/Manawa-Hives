@@ -17,6 +17,7 @@ export function explain(error) {
   if (code === '23505') {
     if (message.includes('hive_hives_label_live')) return problem('refused', 'Another hive already has this label.');
     if (message.includes('hive_apiaries_site_live')) return problem('refused', 'This site is already in the list.');
+    if (message.includes('hive_lists_live')) return problem('refused', 'This name is already in the list.');
     return problem('refused', 'This is already recorded.');
   }
   if (code === '23503') return problem('refused', "It belongs to a site or hive that hasn't been accepted yet.");

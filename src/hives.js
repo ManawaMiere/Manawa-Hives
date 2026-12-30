@@ -1,7 +1,7 @@
 // Single hives. Most sites are recorded as a whole, and a hive gets a record
 // of its own only when it needs watching. It is always one of the hives in
 // the site's count, so nothing here changes that number.
-import { byNewest, isoDay, matches, same, sayDay, sayHives, sortSites } from './sites.js';
+import { byDay, isoDay, matches, same, sayDay, sayHives, sortSites } from './sites.js';
 
 const HIVES = 'hive_hives';
 const REASONS = ['Weak', 'Queen problem', 'Sick', 'Aggressive', 'Swarming'];
@@ -10,7 +10,8 @@ export const ENDINGS = { dead: 'Dead', merged: 'Merged', sold: 'Sold' };
 // "Hive 14", or where it sits if it has no label.
 export const hiveName = (h) => (h.label_number ? `Hive ${h.label_number}` : h.description);
 
-// app: { store, me, site(id, message) } where site() opens a site's page.
+// app: { store, me, site(id, message), visits(site, hive, back) } where site()
+// opens a site's page and visits() makes the visits part of a hive's page.
 export function hiveScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const canChange = () => app.me().role !== 'viewer';
@@ -38,8 +39,7 @@ export function hiveScreens(ui, app) {
     const x = await app.store().get(HIVES, id);
     const sites = new Map((await list('hive_apiaries')).map((s) => [s.id, s]));
     const site = sites.get(x.apiary_id);
-    const moves = (await list('hive_moves')).filter((m) => m.hive_id === id && !m.archived_at)
-      .sort((a, b) => byNewest({ ...a, counted_on: a.moved_on }, { ...b, counted_on: b.moved_on }));
+    const moves = (await list('hive_moves')).filter((m) => m.hive_id === id && !m.archived_at) .sort(byDay('moved_on'));
     const save = (change) => app.store().save(HIVES, { id, ...change });
     const alive = x.status === 'alive';
     const fact = (label, value) => value && [h('dt', {}, label), h('dd', {}, value)];
@@ -71,14 +71,16 @@ export function hiveScreens(ui, app) {
       }, 'danger')), 'danger'),
     ].filter(Boolean));
 
+    const visits = await app.visits(site, x, (said) => hive(id, said));
     screen(hiveName(x), h('div', {}, h('p', { class: 'under' }, site.site_name),
       h('div', { class: 'card' }, h('p', { class: 'big' }, alive ? (x.watching ? x.watch_reason : 'Not being watched') : ENDINGS[x.status]),
         h('p', { class: 'hint' }, x.watching ? 'Being watched' : x.watch_reason && `Was watched for: ${x.watch_reason}`)),
-      facts.length > 0 && h('dl', { class: 'card' }, facts), canChange() && actions), { message, back: () => app.site(site.id), narrow: true });
+      visits, facts.length > 0 && h('dl', { class: 'card' }, facts), canChange() && actions), { message, back: () => app.site(site.id), narrow: true });
     show();
   }
 
-  async function edit(site, x) {
+  // "done" says where to go afterwards, if not to the site or hive page.
+  async function edit(site, x, done) {
     const box = (label, key, props) => { const f = field(label, { autocomplete: 'off', ...props }); f.input.value = x?.[key] ?? ''; return f; };
     const label = box('Label', 'label_number', { maxlength: '50' });
     const where = box('Where it sits', 'description', { maxlength: '500', placeholder: 'Second from the gate' });
@@ -102,9 +104,10 @@ export function hiveScreens(ui, app) {
       const saved = await app.store().save(HIVES, { ...(x ? { id: x.id } : { apiary_id: site.id, watching: true, status: 'alive' }),
         label_number: named, description: blank(where.input.value), watch_reason: blank(why.input.value), queen_year: y ? Number(y) : null,
         queen_colour: blank(colour.input.value), hive_type: blank(type.input.value), notes: blank(notes.input.value) });
-      if (x) await hive(saved.id, { text: 'Saved.', good: true }); else await app.site(site.id, { text: `Watching ${hiveName(saved)}.`, good: true });
+      const watching = { text: `Watching ${hiveName(saved)}.`, good: true };
+      if (done) await done(watching); else if (x) await hive(saved.id, { text: 'Saved.', good: true }); else await app.site(site.id, watching);
     }), h('p', { class: 'hint' }, `${site.site_name}. No label? Just say where it sits.`), label.el, where.el, why.el, quick, notes.el, year.el, colour.el, type.el, go),
-    { back: () => (x ? hive(x.id) : app.site(site.id)), narrow: true, typing: true });
+    { back: () => (done ? done() : x ? hive(x.id) : app.site(site.id)), narrow: true, typing: true });
   }
 
   async function move(x, from) {
@@ -134,5 +137,5 @@ export function hiveScreens(ui, app) {
     const say = screen('Move to which site?', place, { back: () => hive(x.id), narrow: true });
   }
 
-  return { section };
+  return { section, watch: (site, done) => edit(site, null, done) };
 }

@@ -5,7 +5,7 @@
 // A new version downloads in the background and then waits. It takes over
 // only when the person presses Update, so a half-typed form isn't lost.
 // build.js fills in the version, which changes whenever any file does.
-const CACHE = 'manawa-hives-84b06cddb276';
+const CACHE = 'manawa-hives-d6a0e6e338e1';
 const FILES = ["./","manifest.webmanifest","icons/icon-180.png","icons/icon-192.png","icons/icon-512.png","icons/icon-maskable-512.png"];
 
 self.addEventListener('install', (e) => {
