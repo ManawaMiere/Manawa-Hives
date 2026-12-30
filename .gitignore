@@ -1,2 +1,5 @@
 node_modules/
 .env*
+# Site lists hold apiary names and GPS. They must never be uploaded.
+*.xlsx
+*.csv

@@ -307,7 +307,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
         button('Sign out', () => askToLeave(), 'plain'))), { message, narrow: true, name: 'home' });
   }
 
-  const apiaries = apiaryScreens({ h, button, field, form, submit, screen, working },
+  const apiaries = apiaryScreens({ h, button, field, form, submit, screen, working, Parser: doc.defaultView.DOMParser },
     { store: () => store, me: () => me, home: () => home(), locate: () => device.locate() });
 
   /* ---- Users (managers) ---- */

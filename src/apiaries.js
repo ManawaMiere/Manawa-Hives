@@ -1,5 +1,8 @@
 // The apiary screens: the list, one site, counting hives, and changing sites.
+// Managers can also bring in a list of sites from Excel.
 // Everything is read from and saved to this device; sync does the sending.
+import { readSheet } from './excel.js';
+import { planImport } from './import.js';
 import { byNewest, currentCounts, distanceKm, isoDay, matches, placed, readGps, same, sayDay, sayDistance, sayHives, sortSites } from './sites.js';
 
 const SITES = 'hive_apiaries';
@@ -57,7 +60,7 @@ export function apiaryScreens(ui, app) {
       }
     }
     const say = screen('Apiaries', h('div', {}, isManager() && button('Add site', () => edit(null), 'gold'),
-      h('div', { class: 'tools' }, search.el, near), rows, all), { message, back: () => app.home(), name: 'apiaries', refresh: fill });
+      h('div', { class: 'tools' }, search.el, near), rows, h('div', { class: 'stack' }, all, isManager() && button('Bring in sites from Excel', () => bringIn()))), { message, back: () => app.home(), name: 'apiaries', refresh: fill });
     await fill();
   }
 
@@ -172,6 +175,37 @@ export function apiaryScreens(ui, app) {
     source.el, h('datalist', { id: 'sources' }, [...new Set(others.map((o) => o.source))].sort().map((v) => h('option', { value: v }))), number.el, name.el,
     gps.el, here, gpsNote, notes.el, owner.el, phone.el, address.el, ref.el, inUse.el, go),
     { back: () => (s ? site(s.id) : list()), narrow: true, typing: true });
+  }
+
+  /* ---- Managers: bringing in a list ---- */
+
+  function bringIn() {
+    const pick = field('Excel file', { type: 'file', accept: '.xlsx' });
+    const result = h('div', {});
+    const sites = (n) => (n === 1 ? '1 site' : `${n} sites`);
+    const say = screen('Bring in sites', h('div', {}, h('div', { class: 'card' },
+      h('p', {}, 'Choose the site list from your computer. You will see what will be added before anything is saved.'), pick.el), result), { back: () => list(), narrow: true });
+
+    pick.input.addEventListener('change', async () => {
+      const [file] = pick.input.files;
+      result.replaceChildren(); say('');
+      if (!file) return;
+      let plan;
+      try { plan = planImport(readSheet(new Uint8Array(await file.arrayBuffer()), ui.Parser), await app.store().list(SITES)); } catch (e) { say(e.message); return; }
+      const { add, here, skip } = plan;
+      const inUse = add.filter((s) => s.active).length;
+      const go = add.length > 0 && button(`Add ${sites(add.length)}`, () => working(go, say, async () => {
+        for (const s of add) await app.store().save(SITES, s);
+        await list({ text: `${sites(add.length)} added.`, good: true });
+      }), 'gold');
+      result.replaceChildren(...[
+        h('div', { class: 'card' }, h('p', { class: 'big' }, add.length ? `${sites(add.length)} to add` : 'Nothing new to add'),
+          add.length > 0 && h('p', {}, `${inUse} in use, ${add.length - inUse} not in use.`),
+          here > 0 && h('p', {}, `${here} ${here === 1 ? 'is' : 'are'} already in the app and won't be changed.`), go),
+        skip.length > 0 && h('div', { class: 'card' }, h('h2', {}, `${skip.length} ${skip.length === 1 ? 'row' : 'rows'} can't be added`),
+          h('ul', { class: 'counts' }, skip.map((s) => h('li', {}, h('span', {}, h('b', {}, `Row ${s.row}${s.name && `: ${s.name}`}`), h('small', {}, s.why)))))),
+      ].filter(Boolean));
+    });
   }
 
   return { list };

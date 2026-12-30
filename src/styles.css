@@ -108,3 +108,5 @@ dd { margin: 0 0 12px; overflow-wrap: anywhere; white-space: pre-line; }
 .field.checkbox input { width: 26px; min-height: 26px; height: 26px; margin: 0; accent-color: var(--ink); }
 .field + .btn + .hint { margin-top: 8px; min-height: 22px; }
 .field input[type=date] { -webkit-appearance: none; appearance: none; }
+.people + .stack { margin-top: 16px; }
+.field input[type=file] { padding: 12px; }
