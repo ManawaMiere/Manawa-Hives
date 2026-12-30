@@ -31,9 +31,10 @@ export function makeSync({ store, api }) {
     listeners.forEach((fn) => fn(sync.status));
   }
 
-  async function sendAll() {
-    for (const { table, id, rev, row } of await store.unsent()) {
+  async function sendAll(which = () => true) {
+    for (const { table, id, rev, row, lost } of (await store.unsent()).filter(which)) {
       try {
+        if (lost) await api.send(table, lost);
         await store.sent(table, id, rev, await api.send(table, row));
       } catch (e) {
         if (e.kind === 'refused') await store.refused(table, id, rev, e.message);
@@ -66,8 +67,11 @@ export function makeSync({ store, api }) {
       const me = await api.getMe();
       if (!me || !me.active) { await store.clearDownloaded(); return await report('no-access'); }
       await store.setMeta('me', me);
-      await sendAll();
+      // New records first, in case the signal is about to go. Changes to
+      // records others can also change wait until we know what they did.
+      await sendAll((e) => e.isNew);
       await fetchAll();
+      await sendAll();
       await store.setMeta('members', await api.listMembers());
       return await report();
     } catch (e) {

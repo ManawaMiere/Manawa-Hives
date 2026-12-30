@@ -68,13 +68,17 @@ export function listScreens(ui, app) {
       if (!typed) { say('Enter a name.'); return; }
       const twin = rows.find((o) => o.id !== r?.id && same(o.name, typed));
       if (twin) { say(`${twin.name} is already in the list${twin.active ? '' : ', but not in use'}.`); return; }
-      const last = Math.max(0, ...rows.map((o) => o.place));
-      await app.store().saveAll([r ? save(r, { name: typed }) : [LISTS, { kind, name: typed, place: Math.min(last + 10, 32000), active: true }]]);
+      if (r) await app.store().saveAll([save(r, { name: typed })]); else await addName(kind, typed);
       await lists({ text: 'Saved.', good: true });
     }), KINDS[kind].hint && h('p', { class: 'hint' }, KINDS[kind].hint), name.el, go), use), { back: () => lists(), narrow: true, typing: true });
   }
 
   // The names to offer crew.
   const names = async (kind) => (await all(kind)).filter((r) => r.active).map((r) => r.name);
-  return { lists, names };
+  const has = async (kind, name) => (await all(kind)).some((r) => same(r.name, name));
+  async function addName(kind, name) {
+    const last = Math.max(0, ...(await all(kind)).map((o) => o.place));
+    await app.store().save(LISTS, { kind, name, place: Math.min(last + 10, 32000), active: true });
+  }
+  return { lists, names, has, addName };
 }

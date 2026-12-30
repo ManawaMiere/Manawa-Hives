@@ -2,16 +2,18 @@
 // Managers can also bring in a list of sites from Excel.
 // Everything is read from and saved to this device; sync does the sending.
 import { readSheet } from './excel.js';
+import { feedScreens } from './feeds.js';
 import { hiveName, hiveScreens } from './hives.js';
 import { planImport } from './import.js';
 import { byNewest, currentCounts, distanceKm, isoDay, matches, placed, readGps, same, sayDay, sayDistance, sayHives, sortSites } from './sites.js';
+import { treatmentScreens } from './treatments.js';
 import { visitScreens } from './visits.js';
 
 const SITES = 'hive_apiaries';
 const COUNTS = 'hive_counts';
 const HIVEHUB = 'https://hivehub.afb.org.nz/s/';
 
-// ui: the shared building blocks from app.js. app: { store, me, home, locate, names }.
+// ui: the shared building blocks from app.js. app: { store, me, home, locate, lists }.
 export function apiaryScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   // Kept while moving between the list and a site.
@@ -24,8 +26,12 @@ export function apiaryScreens(ui, app) {
 
   // The site's current number, or null if it was never counted.
   const countAt = async (id) => currentCounts(await app.store().list(COUNTS)).get(id)?.hive_count ?? null;
-  const visits = visitScreens(ui, { ...app, hiveName, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
-  const hives = hiveScreens(ui, { ...app, countAt, visits: visits.section, site: (id, message) => site(id, message) });
+  const treatments = treatmentScreens(ui, { ...app, hiveName });
+  const feeds = feedScreens(ui, { ...app, hiveName });
+  const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
+  // The parts of a site's or hive's page about what was done there.
+  const records = (s, x, back) => Promise.all([visits, treatments, feeds].map((r) => r.section(s, x, back)));
+  const hives = hiveScreens(ui, { ...app, countAt, records, site: (id, message) => site(id, message) });
 
   /* ---- The list ---- */
 
@@ -91,7 +97,7 @@ export function apiaryScreens(ui, app) {
     };
     const older = counts.slice(1, 6);
     const watching = await hives.section(s);
-    const visited = await visits.section(s, null, (said) => site(id, said));
+    const done = await records(s, null, (said) => site(id, said));
 
     const actions = h('div', { class: 'stack' });
     const showActions = () => actions.replaceChildren(...[
@@ -113,7 +119,7 @@ export function apiaryScreens(ui, app) {
       h('div', { class: 'card' }, h('p', { class: 'big' }, latest ? sayHives(latest.hive_count) : 'Not counted yet'),
         latest && h('ul', { class: 'counts' }, countRow(latest)),
         canCount() && !s.archived_at && button('Add count', () => count(s, null))),
-      visited, watching,
+      done, watching,
       h('div', { class: 'pair' },
         placed(s) && link('Directions', `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`), link('Open HiveHub', HIVEHUB)),
       h('dl', { class: 'card' }, [fact('Access', s.access_notes), fact('Landowner', s.landowner_name), fact('Phone', tel), fact('Address', s.address),
@@ -230,5 +236,5 @@ export function apiaryScreens(ui, app) {
     });
   }
 
-  return { list };
+  return { list, due: treatments.due };
 }

@@ -21,7 +21,8 @@ const uid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const USERS = { manager: uid(1), beekeeper: uid(2), beekeeper2: uid(3), viewer: uid(4), outsider: uid(5) };
 
 async function bareDb() {
-  const pg = new PGlite();
+  // Dates come back as plain text, like the live project's.
+  const pg = new PGlite({ parsers: { 1082: (day) => day } });
   await pg.exec(`
     create role anon nologin; create role authenticated nologin; create role service_role nologin bypassrls;
     grant usage on schema public to anon, authenticated, service_role;

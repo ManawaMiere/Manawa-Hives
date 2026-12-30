@@ -18,10 +18,10 @@ const ROLES = {
 const OFFLINE = 'No internet. Check your signal and try again.';
 const NOT_ON_TEAM = "This login isn't on the hive team, or has been switched off. Ask a manager.";
 
-const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_lists: 'List name' };
+const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_lists: 'List name' };
 const describe = ({ table, row }) => row?.site_name || row?.label_number || row?.description
   || (table === 'hive_counts' && row ? `${row.hive_count} hives` : '') || (table === 'hive_visits' && row ? `Visit, ${sayDay(row.visited_on)}` : '')
-  || (table === 'hive_lists' && row?.name) || KINDS[table];
+  || row?.product || row?.feed || (table === 'hive_lists' && row?.name) || KINDS[table];
 const records = (n) => (n === 1 ? '1 record' : `${n} records`);
 const haven = (n) => `${records(n)} ${n === 1 ? "hasn't" : "haven't"} been sent.`;
 
@@ -300,21 +300,29 @@ export async function startApp({ root, api, version, openStore, updates, device 
   /* ---- Home ---- */
 
   function home(message) {
+    const due = h('div', {});
+    const using = store;
+    const fill = async () => {
+      const card = await apiaries.due((said) => home(said));
+      if (using === store && card?.textContent !== due.firstChild?.textContent) due.replaceChildren(...[card].filter(Boolean));
+    };
     screen(`Kia ora, ${me.display_name}`, h('div', {},
       h('div', { class: 'card' }, h('p', { class: 'you' }, 'Signed in as ', h('b', {}, ROLES[me.role][0]))),
+      due,
       h('div', { class: 'stack' },
         button('Apiaries', () => apiaries.list(), 'gold'),
         me.role === 'manager' && button('Lists', () => lists.lists()),
         me.role === 'manager' && button('Users', () => usersScreen()),
         button('Change password', () => passwordScreen(false)),
         !device.ios && installHelp(),
-        button('Sign out', () => askToLeave(), 'plain'))), { message, narrow: true, name: 'home' });
+        button('Sign out', () => askToLeave(), 'plain'))), { message, narrow: true, name: 'home', refresh: fill });
+    fill();
   }
 
   const ui = { h, button, field, form, submit, screen, working, Parser: doc.defaultView.DOMParser };
   const ours = { store: () => store, me: () => me, home: () => home() };
   const lists = listScreens(ui, ours);
-  const apiaries = apiaryScreens(ui, { ...ours, locate: () => device.locate(), names: lists.names });
+  const apiaries = apiaryScreens(ui, { ...ours, locate: () => device.locate(), lists });
 
   /* ---- Users (managers) ---- */
 

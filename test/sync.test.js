@@ -220,3 +220,42 @@ test('a hive moved without signal arrives with its move, and everyone sees its n
   b.net.up = true; await b.sync.run(); await v.sync.run();
   assert.equal((await v.store.get(H, h.id)).apiary_id, s2.id); assert.equal((await v.store.list(M)).length, 1); assert.equal(b.sync.status.state, 'saved');
 });
+
+/* ---- Two people change different details of one record ---- */
+
+const TR = 'hive_treatments';
+async function treated() {
+  const f = await field(); const m = await f.phone('manager'); const a = await f.phone('beekeeper'); const b = await f.phone('beekeeper2');
+  const s = await m.store.save(S, f.site('One')); await m.sync.run(); await a.sync.run();
+  const t = await a.store.save(TR, { apiary_id: s.id, hive_id: null, product: 'Test strips', date_in: '2026-01-01', due_out: '2026-02-01', date_out: null, note: null });
+  await a.sync.run(); await b.sync.run(); await m.sync.run();
+  const later = () => new Promise((r) => setTimeout(r, 5));
+  const all = async () => { for (let i = 0; i < 2; i += 1) for (const p of [a, b, m]) await p.sync.run(); return Promise.all([a, b, m].map((p) => p.store.get(TR, t.id))); };
+  const kept = async () => JSON.stringify(await f.db.owner('select old_row, rejected_row from public.hive_changes where record_id = $1', [t.id]));
+  return { f, m, a, b, t, later, all, kept };
+}
+for (const [name, first] of [['taken out first', 'out'], ['noted first', 'note']]) {
+  for (const sends of ['a', 'b']) {
+    test(`strips taken out by one person and a note added by another both stay (${name}, ${sends} sends first)`, async () => {
+      const x = await treated(); const out = () => x.a.store.save(TR, { id: x.t.id, date_out: '2026-01-20' }); const note = () => x.b.store.save(TR, { id: x.t.id, note: 'Gate end' });
+      if (first === 'out') { await out(); await x.later(); await note(); } else { await note(); await x.later(); await out(); }
+      await x[sends].sync.run();
+      for (const r of await x.all()) assert.deepEqual([r.date_out, r.note, r.product], ['2026-01-20', 'Gate end', 'Test strips']);
+      for (const p of [x.a, x.b]) assert.equal(p.sync.status.state, 'saved');
+    });
+  }
+}
+test('the same detail changed by two people: the later one shows, the other is kept, and their other changes still count', async () => {
+  const x = await treated(); await x.a.store.save(TR, { id: x.t.id, note: 'early', date_out: '2026-01-20' }); await x.later(); await x.b.store.save(TR, { id: x.t.id, note: 'late' });
+  await x.b.sync.run(); for (const r of await x.all()) assert.deepEqual([r.note, r.date_out], ['late', '2026-01-20']);
+  assert.match(await x.kept(), /"early"/);
+});
+test('saving a record without changing it does not undo someone else\'s change', async () => {
+  const x = await treated(); await x.a.store.save(TR, { id: x.t.id, date_out: '2026-01-20' }); await x.later(); await x.b.store.save(TR, { id: x.t.id, note: null });
+  await x.a.sync.run(); for (const r of await x.all()) assert.equal(r.date_out, '2026-01-20');
+});
+test('new records still go when fetching fails partway', async () => {
+  const x = await treated(); const t = await x.a.store.save(TR, { apiary_id: x.t.apiary_id, product: 'New one', date_in: '2026-01-02' });
+  const pages = x.a.api.fetchPage; x.a.api.fetchPage = async () => { throw Object.assign(new Error('offline'), { kind: 'offline' }); }; await x.a.sync.run(); x.a.api.fetchPage = pages;
+  assert.equal((await x.f.db.owner('select 1 from public.hive_treatments where id = $1', [t.id])).length, 1);
+});

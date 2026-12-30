@@ -10,8 +10,9 @@ export const ENDINGS = { dead: 'Dead', merged: 'Merged', sold: 'Sold' };
 // "Hive 14", or where it sits if it has no label.
 export const hiveName = (h) => (h.label_number ? `Hive ${h.label_number}` : h.description);
 
-// app: { store, me, site(id, message), visits(site, hive, back) } where site()
-// opens a site's page and visits() makes the visits part of a hive's page.
+// app: { store, me, site(id, message), records(site, hive, back) } where site()
+// opens a site's page and records() makes the parts of a hive's page about its
+// visits, treatments and feeds.
 export function hiveScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const canChange = () => app.me().role !== 'viewer';
@@ -71,11 +72,11 @@ export function hiveScreens(ui, app) {
       }, 'danger')), 'danger'),
     ].filter(Boolean));
 
-    const visits = await app.visits(site, x, (said) => hive(id, said));
+    const records = await app.records(site, x, (said) => hive(id, said));
     screen(hiveName(x), h('div', {}, h('p', { class: 'under' }, site.site_name),
       h('div', { class: 'card' }, h('p', { class: 'big' }, alive ? (x.watching ? x.watch_reason : 'Not being watched') : ENDINGS[x.status]),
         h('p', { class: 'hint' }, x.watching ? 'Being watched' : x.watch_reason && `Was watched for: ${x.watch_reason}`)),
-      visits, facts.length > 0 && h('dl', { class: 'card' }, facts), canChange() && actions), { message, back: () => app.site(site.id), narrow: true });
+      records, facts.length > 0 && h('dl', { class: 'card' }, facts), canChange() && actions), { message, back: () => app.site(site.id), narrow: true });
     show();
   }
 
