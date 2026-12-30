@@ -128,7 +128,19 @@ export function apiaryScreens(ui, app) {
     day.input.value = existing ? existing.counted_on : isoDay();
     note.input.value = existing?.note || '';
     const go = submit('Save count');
-    const say = screen(existing ? 'Correct count' : 'Add count', form(() => {
+    // Hidden, not deleted: the server keeps it, like every archived record.
+    const removing = h('div', { class: 'stack' });
+    const showRemove = () => removing.replaceChildren(button('Remove count', () => {
+      const yes = button('Yes, remove it', () => working(yes, say, async () => {
+        await app.store().save(COUNTS, { id: existing.id, archived_at: new Date().toISOString() });
+        await site(s.id, { text: 'Count removed.', good: true });
+      }), 'danger');
+      removing.replaceChildren(h('div', { class: 'card ask' }, h('p', {}, `Only for a count entered by mistake: ${sayHives(existing.hive_count)}, ${sayDay(existing.counted_on)}.`), yes, button('Cancel', showRemove, 'plain')));
+      yes.focus();
+    }, 'danger'));
+    if (existing && isManager()) showRemove();
+
+    const say = screen(existing ? 'Correct count' : 'Add count', h('div', {}, form(() => {
       const typed = number.input.value.trim();
       if (!/^\d+$/.test(typed) || Number(typed) > 2000) return say('Enter a whole number from 0 to 2000.');
       if (!day.input.value) return say('Enter the date counted.');
@@ -137,7 +149,7 @@ export function apiaryScreens(ui, app) {
         await app.store().save(COUNTS, { ...(existing && { id: existing.id }), apiary_id: s.id, hive_count: Number(typed), counted_on: day.input.value, note: blank(note.input.value) });
         await site(s.id, { text: 'Saved.', good: true });
       });
-    }, h('p', { class: 'hint' }, s.site_name), number.el, day.el, note.el, go), { back: () => site(s.id), narrow: true, typing: true });
+    }, h('p', { class: 'hint' }, s.site_name), number.el, day.el, note.el, go), removing), { back: () => site(s.id), narrow: true, typing: true });
   }
 
   /* ---- Managers: adding and changing sites ---- */

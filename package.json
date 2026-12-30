@@ -1,6 +1,6 @@
 {
   "name": "manawa-hives",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Hive records for the field. Code only: never put apiary names, GPS, people or emails in this repository.",
   "scripts": {

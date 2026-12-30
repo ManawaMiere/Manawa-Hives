@@ -139,3 +139,23 @@ test('the phone\'s own back button goes back one screen instead of closing the a
   s.dom.window.history.back(); await s.settle(); assert.deepEqual(s.rows(), ['Bee Hill', 'Creek']);
   s.dom.window.history.back(); await s.settle(); assert.match(s.text(), /Kia ora/);
 });
+
+/* ---- Removing a count ---- */
+
+test('a manager can remove a count, after being asked; the one before becomes current', async () => {
+  const s = await open(); await s.press('Bee Hill'); await s.press('Correct 38 hives, 10 Feb 2026');
+  await s.press('Remove count'); assert.equal(s.api.sent.length, 0); assert.match(s.text(), /38 hives, 10 Feb 2026/);
+  await s.press('Yes, remove it');
+  const [table, row] = s.api.sent.at(-1); assert.equal(table, C); assert.equal(row.id, 'c2'); assert.ok(row.archived_at); assert.equal(row.hive_count, 38);
+  assert.match(s.doc.querySelector('.big').textContent, /40 hives/); assert.match(s.text(), /Count removed/); assert.doesNotMatch(s.text(), /2 dead/);
+});
+test('removing the only count leaves the site not counted', async () => {
+  const s = await open(); await s.press('Bee Hill');
+  for (const c of ['38 hives, 10 Feb 2026', '40 hives, 10 Jan 2026']) { await s.press(`Correct ${c}`); await s.press('Remove count'); await s.press('Yes, remove it'); }
+  assert.match(s.doc.querySelector('.big').textContent, /Not counted yet/);
+});
+test('Cancel keeps the count, and beekeepers have no Remove', async () => {
+  const s = await open(); await s.press('Bee Hill'); await s.press('Correct 38 hives, 10 Feb 2026'); await s.press('Remove count'); await s.press('Cancel'); assert.ok(s.button('Remove count')); assert.equal(s.api.sent.length, 0);
+  const b = await open('beekeeper'); await b.press('Bee Hill'); await b.press('Correct 40 hives, 10 Jan 2026'); assert.equal(b.button('Remove count'), undefined);
+  await s.press('Back'); await s.press('Add count'); assert.equal(s.button('Remove count'), undefined);
+});
