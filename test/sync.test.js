@@ -212,3 +212,11 @@ for (const seed of [1, 2, 3, 4, 5, 6]) {
     }
   });
 }
+test('a hive moved without signal arrives with its move, and everyone sees its new site', async () => {
+  const f = await field(); const a = await f.phone('manager'), b = await f.phone('beekeeper'), v = await f.phone('viewer');
+  const s1 = await a.store.save(S, f.site('One')); const s2 = await a.store.save(S, f.site('Two')); await a.sync.run(); await b.sync.run();
+  b.net.up = false; const h = await b.store.save(H, { apiary_id: s1.id, label_number: null, description: 'by the gate', watching: true, watch_reason: 'Weak' });
+  await b.store.saveAll([[H, { id: h.id, apiary_id: s2.id }], [M, { hive_id: h.id, from_apiary_id: s1.id, to_apiary_id: s2.id, moved_on: '2026-01-01' }]]);
+  b.net.up = true; await b.sync.run(); await v.sync.run();
+  assert.equal((await v.store.get(H, h.id)).apiary_id, s2.id); assert.equal((await v.store.list(M)).length, 1); assert.equal(b.sync.status.state, 'saved');
+});

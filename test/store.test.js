@@ -65,3 +65,10 @@ test('clearing downloads keeps unsent records', async () => {
   assert.deepEqual((await store.list(T)).map((r) => r.id), [mine.id]);
   assert.equal((await store.unsent()).length, 1);
 });
+test('several records saved together are all saved, or none are', async () => {
+  const { store } = await open();
+  const [a, b] = await store.saveAll([['hive_hives', { label_number: '1' }], ['hive_moves', { moved_on: '2026-01-01' }]]);
+  assert.equal((await store.unsent()).length, 2); assert.ok(a.id !== b.id);
+  await assert.rejects(store.saveAll([['hive_hives', { id: a.id, label_number: '2' }], ['hive_moves', { bad: () => {} }]]));
+  assert.equal((await store.get('hive_hives', a.id)).label_number, '1');
+});

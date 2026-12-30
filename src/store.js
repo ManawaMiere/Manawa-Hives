@@ -54,9 +54,13 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
     async setMeta(key, value) { return change(({ meta }) => { meta.put(value, key); }); },
 
     // Adds a record, or changes the given fields of one that exists.
-    async save(table, fields) {
-      known(table);
-      const saved = await change(async ({ records, queue, meta }) => {
+    async save(table, fields) { return (await this.saveAll([[table, fields]]))[0]; },
+
+    // The same for several at once: [[table, fields], ...]. All are saved or
+    // none are.
+    async saveAll(list) {
+      list.forEach(([table]) => known(table));
+      const saveOne = async ({ records, queue, meta }, table, fields) => {
         const id = fields.id || crypto.randomUUID();
         const old = (await wait(records.get([table, id])))?.row;
         const entry = await wait(queue.get([table, id]));
@@ -70,6 +74,11 @@ export async function openStore(userId, { indexedDB = globalThis.indexedDB } = {
         queue.put({ table, id, seq, rev: (entry?.rev || 0) + 1, base: entry ? entry.base : old || null, reason: null });
         meta.put(seq, 'seq');
         return row;
+      };
+      const saved = await change(async (stores) => {
+        const rows = [];
+        for (const [table, fields] of list) rows.push(await saveOne(stores, table, fields));
+        return rows;
       });
       this.onSave?.();
       return saved;
