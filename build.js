@@ -1,4 +1,5 @@
-// Builds the whole app into one file: index.html.
+// Builds the whole app into one file, index.html, plus sw.js, which keeps a
+// copy of it on each device.
 //   npm run build
 // The version comes from package.json (0.1.0 shows as v0.1), the date from
 // "buildDate" there, so rebuilding old code doesn't change what it says.
@@ -33,4 +34,12 @@ const html = fs.readFileSync(src('index.html'), 'utf8')
   .replace('__SCRIPT_HASH__', () => hash(script)).replace('__STYLE_HASH__', () => hash(style))
   .replace('__STYLE__', () => style).replace('__SCRIPT__', () => script);
 fs.writeFileSync(path.join(__dirname, 'index.html'), html);
+
+// The device's own copy of the app. Its name changes when any file does,
+// which is how devices notice there is a new version.
+const files = ['./', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'];
+const worker = fs.readFileSync(src('sw.js'), 'utf8');
+const all = crypto.createHash('sha256').update(worker);
+for (const f of files) all.update(fs.readFileSync(path.join(__dirname, f === './' ? 'index.html' : f)));
+fs.writeFileSync(path.join(__dirname, 'sw.js'), worker.replace("__BUILD__", all.digest('hex').slice(0, 12)).replace('__FILES__', JSON.stringify(files)));
 console.log(`index.html ${version} ${(html.length / 1024).toFixed(0)} KB`);

@@ -1,8 +1,11 @@
 // The screens. Knows nothing about Supabase: main.js passes in "api", and the
-// tests pass in a stand-in.
+// tests pass in a stand-in. Once signed in, screens read from this device, so
+// they open the same with or without signal.
 //
 // All text goes in as text (never innerHTML), so a name typed by one person
 // can't run as code on someone else's phone.
+
+import { makeSync } from './sync.js';
 
 const ROLES = {
   manager: ['Manager', 'Everything, including people, apiaries and exports'],
@@ -12,9 +15,23 @@ const ROLES = {
 const OFFLINE = 'No internet. Check your signal and try again.';
 const NOT_ON_TEAM = "This login isn't on the hive team, or has been switched off. Ask a manager.";
 
-export async function startApp({ root, api, version }) {
+const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move' };
+const describe = ({ table, row }) => row?.site_name || row?.label_number || row?.description
+  || (table === 'hive_counts' ? `${row?.hive_count} hives` : '') || KINDS[table];
+const records = (n) => (n === 1 ? '1 record' : `${n} records`);
+const haven = (n) => `${records(n)} ${n === 1 ? "hasn't" : "haven't"} been sent.`;
+
+// updates: { onReady(fn), apply() }   a new version is waiting
+// device:  { ios, installed, onOffer(fn), install() }   adding to the phone
+export async function startApp({ root, api, version, openStore, updates, device = {} }) {
   const doc = root.ownerDocument;
   let me = null;
+  let store = null;   // this person's records on this device
+  let sync = null;
+  let stopSync = () => {};
+  let updateReady = false;
+  let installOffered = false;
+  let showing = '';   // name of the current screen, for refreshing it
   let serial = 0; // unique ids for labels
 
   /* ---- Building blocks ---- */
@@ -60,12 +77,14 @@ export async function startApp({ root, api, version }) {
 
   // Replaces the whole screen. "message" is shown at the top and read out by
   // screen readers.
-  function screen(title, content, { message, back, narrow } = {}) {
+  function screen(title, content, { message, back, narrow, name = '' } = {}) {
+    showing = name;
     const note = h('div', { class: 'note', role: 'status' });
     const say = (text, good) => { note.textContent = text || ''; note.className = `note${text ? ' on' : ''}${good ? ' good' : ''}`; if (text) note.scrollIntoView?.({ block: 'center' }); };
     const heading = h('h1', { tabindex: '-1' }, title);
     root.replaceChildren(
-      h('header', {}, mark(), h('div', { class: 'brand' }, h('b', {}, 'MANAWA'), h('span', {}, 'Hives'))),
+      h('header', {}, mark(), h('div', { class: 'brand' }, h('b', {}, 'MANAWA'), h('span', {}, 'Hives')), me && statusButton()),
+      updateBar(),
       h('main', { class: narrow ? 'narrow' : '' }, back && button('Back', back, 'back'), heading, note, content),
       h('footer', {}, `Manawa Hives · ${version}`));
     heading.focus();
@@ -74,13 +93,70 @@ export async function startApp({ root, api, version }) {
     return say;
   }
 
+  /* ---- Status and new versions ---- */
+
+  function statusText() {
+    const { state, unsent, attention } = sync.status;
+    const waiting = `${unsent} waiting to send`;
+    if (state === 'offline') return `No signal. ${unsent ? waiting : 'All saved on this device.'}`;
+    if (state === 'signed-out') return 'Sign in again to send';
+    if (attention) return `${attention} ${attention === 1 ? 'needs' : 'need'} attention`;
+    if (state === 'sending') return unsent ? 'Sending…' : 'Checking…';
+    return unsent ? waiting : 'All saved';
+  }
+  const statusButton = () => h('button', { type: 'button', class: `status ${sync.status.state}`, onclick: () => sendingScreen() }, statusText());
+
+  function updateBar() {
+    return h('div', { class: 'update', role: 'status' }, updateReady && [h('span', {}, 'A new version is ready.'),
+      button('Update', () => updates.apply())]);
+  }
+  updates?.onReady(() => { updateReady = true; root.querySelector('.update')?.replaceWith(updateBar()); });
+  device.onOffer?.(() => { installOffered = true; if (showing === 'home') home(); });
+
+  // iPhone keeps an installed app's records apart from Safari's, so this has
+  // to happen before anyone starts recording.
+  const installHelp = () => {
+    if (device.installed) return null;
+    if (device.ios) {
+      return h('div', { class: 'card tip' }, h('p', {}, h('b', {}, 'On iPhone, add this app first')),
+        h('p', {}, 'In Safari, tap Share, then Add to Home Screen. Open it from there and sign in. Records kept in Safari itself can be cleared by the phone.'));
+    }
+    return installOffered && button('Install app', () => device.install());
+  };
+
+  // Everything unsent, with the reason for anything the server refused.
+  async function sendingScreen(message) {
+    const list = await store.unsent();
+    const { state } = sync.status;
+    const content = h('div', {},
+      state === 'signed-out'
+        ? h('div', { class: 'card' }, h('p', {}, 'Your login has run out. Your records are safe on this device. Sign in to send them.'), button('Sign in', () => signInScreen(), 'gold'))
+        : button('Send now', async (e) => { e.target.disabled = true; await sync.run(); sendingScreen(); }, 'gold'),
+      list.length ? null : h('p', { class: 'done' }, 'Everything is sent.'),
+      h('ul', { class: 'people' }, list.map((entry) => {
+        const what = describe(entry);
+        const item = h('li', { class: 'card' }, h('b', {}, what), what !== KINDS[entry.table] && h('div', { class: 'hint' }, KINDS[entry.table]),
+          h('p', { class: entry.reason ? 'why' : 'hint' }, entry.reason || 'Waiting to send'));
+        if (entry.reason) {
+          const remove = button('Remove', () => {
+            const yes = button('Yes, remove it', async () => { await store.discard(entry.table, entry.id); await sync.run(); sendingScreen(); }, 'danger');
+            remove.replaceWith(h('div', { class: 'ask' }, h('p', {}, 'This change will be gone for good.'), yes, button('Cancel', () => sendingScreen(), 'plain')));
+            yes.focus();
+          }, '', { 'aria-label': `Remove ${what}` });
+          item.append(remove);
+        }
+        return item;
+      })));
+    screen('Sending', content, { message, back: () => home(), narrow: true, name: 'sending' });
+  }
+
   // Runs a server call for a button: stops double presses, and turns a
   // failure into a message instead of a stuck screen.
   async function working(btn, say, fn) {
     if (btn.disabled) return;
     btn.disabled = true; btn.classList.add('busy'); say('');
     try { await fn(); } catch (e) {
-      if (e.kind === 'signed-out') return leave('Please sign in again.');
+      if (e.kind === 'signed-out') return signInScreen({ text: 'Please sign in again.' });
       if (e.kind === 'offline') say(OFFLINE);
       else if (e.kind === 'wrong-password') say('Email or password is wrong.');
       else if (e.kind === 'refused') say(e.message);
@@ -92,37 +168,88 @@ export async function startApp({ root, api, version }) {
 
   /* ---- Getting in ---- */
 
-  async function leave(text) {
-    me = null;
+  // Opens this person's records and starts syncing.
+  async function begin(userId) {
+    stopSync();
+    store = await openStore(userId);
+    sync = makeSync({ store, api });
+    const off = sync.onChange(() => changed());
+    const stop = sync.start(doc.defaultView);
+    stopSync = () => { off(); stop(); stopSync = () => {}; };
+  }
+
+  // Sync moved on: refresh the status, and act if the server says this
+  // person's access has changed.
+  async function changed() {
+    const using = store;
+    root.querySelector('.status')?.replaceWith(statusButton());
+    if (sync.status.state === 'sending') return;
+    if (sync.status.state === 'no-access') { notOnTeam(sync.status.unsent); return; }
+    const now = await using.meta('me');
+    if (!now || !me || using !== store) return;
+    const before = me; me = now;
+    if (now.must_change_password && !before.must_change_password) passwordScreen(true);
+    else if (now.role !== before.role) home();
+  }
+
+  // Signs out. Unsent records stay on the device for next time. Everything
+  // else is cleared, as the next person to pick it up may be someone else.
+  async function leave(message) {
+    const using = store; const was = sync;
+    stopSync(); me = null; store = null; sync = null;
     await api.signOut();
-    signInScreen(text && { text });
+    if (using) {
+      // A fetch still under way would put records back after clearing.
+      await Promise.race([was.idle(), new Promise((r) => setTimeout(r, 3000))]);
+      await using.clearDownloaded();
+    }
+    signInScreen(message && { text: message });
+  }
+  function askToLeave() {
+    const { unsent, state } = sync.status;
+    if (!unsent && state !== 'offline') { leave(); return; }
+    screen('Sign out?', h('div', { class: 'card ask' },
+      unsent > 0 && h('p', {}, `${haven(unsent)} ${unsent === 1 ? 'It stays' : 'They stay'} on this device, and will send when you sign in here again.`),
+      state === 'offline' && h('p', {}, 'There is no signal. You will need signal to sign in again.'),
+      button('Sign out anyway', () => leave(), 'danger'), button('Cancel', () => home(), 'plain')), { narrow: true });
   }
 
-  // Decides the first screen after signing in or opening the app.
-  async function enter(message) {
-    me = await api.getMe();
-    if (!me || !me.active) { me = null; return notOnTeam(); }
-    if (me.must_change_password) return passwordScreen(true);
-    return home(message);
+  // First screen after signing in, or after opening with a saved login that
+  // has never fetched anything.
+  async function enter(userId, message) {
+    const found = await api.getMe();
+    if (!found || !found.active) { notOnTeam(0); return; }
+    store = await openStore(userId);
+    await store.setMeta('me', found);
+    me = found;
+    await begin(userId);
+    if (me.must_change_password) passwordScreen(true); else home(message);
   }
 
-  function signInScreen(message) {
+  async function signInScreen(message) {
+    const last = await api.savedEmail();
     const email = field('Email', { type: 'email', autocomplete: 'username', inputmode: 'email', autocapitalize: 'none', spellcheck: 'false' });
+    email.input.value = last;
     const pass = passwordField('Password', 'current-password');
     const go = submit('Sign in');
-    const say = screen('Sign in', form(() => {
+    const say = screen('Sign in', h('div', {}, device.ios && installHelp(), form(() => {
       if (!email.input.value.trim() || !pass.input.value) return say('Enter your email and password.');
-      return working(go, say, async () => { await api.signIn(email.input.value.trim(), pass.input.value); await enter(); });
-    }, email.el, pass.el, go, h('p', { class: 'hint' }, 'No login, or forgot your password? Ask a manager.')), { message, narrow: true });
+      return working(go, say, async () => { 
+        const userId = await api.signIn(email.input.value.trim(), pass.input.value);
+        await enter(userId);
+      });
+    }, email.el, pass.el, go, h('p', { class: 'hint' }, 'No login, or forgot your password? Ask a manager.'))), { message, narrow: true });
   }
 
-  function notOnTeam() {
-    screen('No access', h('div', { class: 'card' }, h('p', {}, NOT_ON_TEAM), button('Sign out', () => leave(), 'gold')), { narrow: true });
+  function notOnTeam(unsent) {
+    me = null;
+    screen('No access', h('div', { class: 'card' }, h('p', {}, NOT_ON_TEAM),
+      unsent > 0 && h('p', {}, `${haven(unsent)} Nothing is lost: ${unsent === 1 ? 'it stays' : 'they stay'} on this device.`), button('Sign out', () => leave(), 'gold')), { narrow: true });
   }
 
-  function noInternet() {
-    const again = button('Try again', () => working(again, say, () => enter()), 'gold');
-    const say = screen('No internet', h('div', { class: 'card' }, h('p', {}, 'This version needs internet to open. You are still signed in.'), again), { narrow: true });
+  function noInternet(userId) {
+    const again = button('Try again', () => working(again, say, () => enter(userId)), 'gold');
+    const say = screen('No internet', h('div', { class: 'card' }, h('p', {}, 'The first time on a new device needs signal. You are still signed in.'), again), { narrow: true });
   }
 
   function passwordScreen(forced) {
@@ -137,13 +264,12 @@ export async function startApp({ root, api, version }) {
         const email = await api.getEmail();
         await api.users({ action: 'set_password', new_password: next });
         // Changing a password ends every login for this person, this one too.
-        await api.signIn(email, next);
-        await enter({ text: 'Password changed.', good: true });
+        await enter(await api.signIn(email, next), { text: 'Password changed.', good: true });
       });
     },
     forced && h('p', {}, 'Your temporary password only works until you choose your own.'),
     p1.el, p2.el, h('p', { class: 'hint' }, 'At least 10 characters. Three or four words is easy to remember.'), go,
-    forced ? button('Sign out', () => leave(), 'plain') : button('Cancel', () => home(), 'plain')), { narrow: true });
+    forced ? button('Sign out', () => askToLeave(), 'plain') : button('Cancel', () => home(), 'plain')), { narrow: true });
   }
 
   /* ---- Home ---- */
@@ -155,7 +281,8 @@ export async function startApp({ root, api, version }) {
       h('div', { class: 'stack' },
         me.role === 'manager' && button('Users', () => usersScreen(), 'gold'),
         button('Change password', () => passwordScreen(false)),
-        button('Sign out', () => leave(), 'plain'))), { message, narrow: true });
+        !device.ios && installHelp(),
+        button('Sign out', () => askToLeave(), 'plain'))), { message, narrow: true, name: 'home' });
   }
 
   /* ---- Users (managers) ---- */
@@ -246,18 +373,17 @@ export async function startApp({ root, api, version }) {
 
   /* ---- Start ---- */
 
-  // Called when the app comes back into view, so someone switched off or
-  // demoted doesn't carry on with old screens.
-  async function recheck() {
-    if (!me) return;
-    try {
-      const now = await api.getMe();
-      if (!now || !now.active) { me = null; notOnTeam(); } else if (now.role !== me.role) { me = now; home(); }
-    } catch { /* No signal: the server still refuses anything not allowed. */ }
-  }
-
-  if (await api.hasSession()) {
-    try { await enter(); } catch (e) { if (e.kind === 'signed-out') await leave('Please sign in again.'); else noInternet(); }
-  } else signInScreen();
-  return { recheck };
+  const saved = await api.savedUser();
+  if (saved) {
+    store = await openStore(saved);
+    me = await store.meta('me');
+    if (me?.active) {
+      await begin(saved);
+      if (me.must_change_password) passwordScreen(true); else home();
+    } else {
+      me = null;
+      try { await enter(saved); } catch (e) { if (e.kind === 'signed-out') signInScreen({ text: 'Please sign in again.' }); else noInternet(saved); }
+    }
+  } else await signInScreen();
+  return { syncNow: () => sync?.run(), close: () => stopSync() };
 }

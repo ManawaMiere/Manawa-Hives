@@ -1,10 +1,10 @@
 {
   "name": "manawa-hives",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Hive records for the field. Code only: never put apiary names, GPS, people or emails in this repository.",
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test --test-force-exit test/*.test.js",
     "build": "node build.js"
   },
   "devDependencies": {

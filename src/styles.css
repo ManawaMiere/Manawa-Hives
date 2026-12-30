@@ -10,7 +10,7 @@ body { margin: 0; background: var(--bg); color: var(--text); font: 400 17px/1.45
 #app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 header { background: var(--ink); color: #F3EEF6; display: flex; align-items: center; gap: 12px;
   padding: calc(12px + env(safe-area-inset-top)) 20px 12px; }
-.mark { width: 38px; height: 38px; fill: none; stroke: var(--gold-light); stroke-width: 3; stroke-linejoin: round; }
+.mark { flex: none; width: 38px; height: 38px; fill: none; stroke: var(--gold-light); stroke-width: 3; stroke-linejoin: round; }
 .mark .cell { fill: var(--gold-light); stroke: none; }
 .brand { display: flex; flex-direction: column; line-height: 1.2; }
 .brand b { color: var(--gold-light); letter-spacing: .14em; font-weight: 600; }
@@ -67,3 +67,13 @@ h1:focus-visible { outline: none; }
 .secret { font-size: 27px; font-weight: 600; letter-spacing: .04em; text-align: center; background: var(--lav); border-radius: 10px; padding: 16px 6px; user-select: all; white-space: nowrap; }
 .card > .secret + .btn { margin: 0 0 16px; }
 footer { text-align: center; color: var(--text-2); font-size: 14px; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); }
+.status { margin-left: auto; min-height: 48px; padding: 8px 14px; border-radius: 99px; border: 1.5px solid rgba(255,255,255,.35); background: rgba(255,255,255,.1);
+  color: #FFF; font: 600 15px/1.2 'IBM Plex Sans', system-ui, sans-serif; cursor: pointer; text-align: right; }
+.status.attention, .status.signed-out { background: var(--gold-light); border-color: var(--gold-light); color: var(--on-gold); }
+.update { background: var(--lav); }
+.update:not(:empty) { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; font-weight: 600; }
+.update .btn { width: auto; min-height: 48px; }
+.tip { background: #F7EFD9; border-color: #E3CF95; }
+.done { color: var(--green); font-weight: 600; margin-top: 16px; }
+.why { color: var(--red); font-weight: 600; }
+.people .card { margin: 0; }

@@ -5,6 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 
+const settleMs = 60; // storage takes a moment
 const person = (user_id, display_name, role, extra) => ({ user_id, display_name, role, active: true, must_change_password: false, ...extra });
 const MIA = person('u1', 'Mia', 'manager');
 const BEN = person('u2', 'Ben', 'beekeeper');
@@ -14,15 +15,23 @@ function standIn(opts = {}) {
   const api = {
     calls, me: opts.me === undefined ? MIA : opts.me, signedIn: !!opts.signedIn, offline: false, reply: opts.reply || (() => ({ ok: true })),
     members: opts.members || [MIA, BEN],
-    async hasSession() { return api.signedIn; },
+    async savedUser() { return api.signedIn ? 'u1' : null; },
+    async savedEmail() { return api.signedIn ? 'mia@example.com' : ''; },
+    async send(table, row) {
+      calls.push(['send', table, row]);
+      if (api.offline) throw Object.assign(new Error(), { kind: 'offline' });
+      if (opts.refuse) throw Object.assign(new Error(opts.refuse), { kind: 'refused' });
+      return row;
+    },
+    async fetchPage() { if (api.offline) throw Object.assign(new Error(), { kind: 'offline' }); return []; },
     async signIn(email, password) {
       calls.push(['signIn', email, password]);
       if (api.offline) throw Object.assign(new Error(), { kind: 'offline' });
       if (opts.badPassword) throw Object.assign(new Error(), { kind: 'wrong-password' });
-      api.signedIn = true;
+      api.signedIn = true; api.expired = false; return 'u1';
     },
     async signOut() { calls.push(['signOut']); api.signedIn = false; },
-    async getMe() { if (api.offline) throw Object.assign(new Error(), { kind: 'offline' }); return api.me; },
+    async getMe() { if (api.expired) throw Object.assign(new Error(), { kind: 'signed-out' }); if (api.offline) throw Object.assign(new Error(), { kind: 'offline' }); return api.me; },
     async getEmail() { return 'mia@example.com'; },
     async listMembers() { return api.members; },
     async users(body) {
@@ -34,12 +43,16 @@ function standIn(opts = {}) {
   };
   return api;
 }
-async function open(api) {
+async function open(api, { factory, updates, device } = {}) {
   const { startApp } = await import('../src/app.js');
+  const { openStore } = await import('../src/store.js');
+  const { IDBFactory } = await import('fake-indexeddb');
+  const indexedDB = factory || new IDBFactory();
   const dom = new JSDOM('<!doctype html><body><div id="app"></div></body>', { url: 'https://example.com/' });
   const doc = dom.window.document;
-  const app = await startApp({ root: doc.getElementById('app'), api, version: 'v9.9 · 1 Jan 2026' });
-  const settle = () => new Promise((r) => setTimeout(r, 15));
+  const app = await startApp({ root: doc.getElementById('app'), api, version: 'v9.9 · 1 Jan 2026', updates, device, openStore: (id) => openStore(id, { indexedDB }) });
+  const settle = () => new Promise((r) => setTimeout(r, settleMs));
+  await settle();
   const text = () => doc.body.textContent;
   const button = (name) => [...doc.querySelectorAll('button')].find((b) => b.textContent.trim() === name || b.getAttribute('aria-label') === name);
   const field = (label) => {
@@ -48,7 +61,10 @@ async function open(api) {
   };
   const press = async (name) => { const b = button(name); assert.ok(b, `no button "${name}" in: ${text()}`); b.click(); await settle(); };
   const type = (label, v) => { const f = field(label); f.value = v; f.dispatchEvent(new dom.window.Event('input', { bubbles: true })); };
-  return { doc, app, text, button, field, press, type, settle };
+  // Closes the page, leaving the phone's storage as it was.
+  const close = () => { app.close(); dom.window.close(); };
+  const store = () => openStore('u1', { indexedDB });
+  return { doc, app, text, button, field, press, type, settle, close, store, factory: indexedDB };
 }
 async function signIn(s) { s.type('Email', 'mia@example.com'); s.type('Password', 'secret pass 1'); await s.press('Sign in'); }
 
@@ -82,8 +98,9 @@ test('no internet is not mistaken for a wrong password', async () => {
 test('opening with a saved login goes straight to Home', async () => {
   const s = await open(standIn({ signedIn: true }));
   assert.match(s.text(), /Mia/); assert.equal(s.button('Sign in'), undefined);
+  s.close();
 });
-test('opening with a saved login but no internet offers Try again and stays signed in', async () => {
+test('a login saved but never fetched, with no signal, offers Try again and stays signed in', async () => {
   const api = standIn({ signedIn: true }); api.offline = true;
   const s = await open(api);
   assert.match(s.text(), /No internet/);
@@ -105,7 +122,7 @@ test('signing out returns to sign in and clears the password', async () => {
 });
 test('someone switched off while the app is open is stopped when they come back to it', async () => {
   const api = standIn(); const s = await open(api); await signIn(s);
-  api.me = null; await s.app.recheck(); await s.settle();
+  api.me = null; await s.app.syncNow(); await s.settle();
   assert.match(s.text(), /isn't on the hive team/);
 });
 
@@ -205,4 +222,101 @@ test('an expired login goes back to sign in with a reason', async () => {
   const api = standIn({ reply: () => ({ error: 'Please sign in again.', kind: 'signed-out' }) }); const s = await users(api);
   await s.press('Edit Ben'); await s.press('Switch off'); await s.press('Yes, switch off');
   assert.ok(s.button('Sign in')); assert.match(s.text(), /sign in again/i);
+});
+
+/* ---- Without signal ---- */
+
+const UNSENT = ['hive_apiaries', { source: 'S', apiary_number: 'X1', site_name: 'Test Site' }];
+// Someone who has used the app before, now opening it again.
+async function returning(opts = {}, extra) {
+  const api = standIn(opts); const first = await open(api); await signIn(first); await first.settle();
+  if (opts.unsent) { api.offline = true; await (await first.store()).save(...UNSENT); await first.app.syncNow(); }
+  first.close();
+  return { api, open: () => open(api, { factory: first.factory, ...extra }) };
+}
+test('opens straight to Home with no signal, and says so', async () => {
+  const { api, open: again } = await returning(); api.offline = true;
+  const s = await again();
+  assert.match(s.text(), /Kia ora, Mia/); assert.ok(s.button('No signal. All saved on this device.'), s.text());
+});
+test('opens and keeps working when the login has expired, and offers to sign in', async () => {
+  const { api, open: again } = await returning(); api.expired = true;
+  const s = await again();
+  assert.match(s.text(), /Kia ora, Mia/);
+  await s.press('Sign in again to send');
+  await s.press('Sign in');
+  assert.equal(s.field('Email').value, 'mia@example.com');
+  s.type('Password', 'secret pass 1'); await s.press('Sign in');
+  assert.ok(s.button('All saved'));
+});
+test('shows how many are waiting, what they are, and sends when signal returns', async () => {
+  const { api, open: again } = await returning({ unsent: true });
+  const s = await again();
+  await s.press('No signal. 1 waiting to send');
+  assert.match(s.text(), /Test Site/);
+  api.offline = false; await s.press('Send now');
+  assert.ok(s.button('All saved')); assert.match(s.text(), /Everything is sent/);
+});
+test('a refused record shows its reason and is only removed after asking', async () => {
+  const { api, open: again } = await returning({ unsent: true, refuse: 'This site is already in the list.' });
+  api.offline = false; const s = await again();
+  await s.press('1 needs attention');
+  assert.match(s.text(), /already in the list/);
+  await s.press('Remove Test Site'); assert.equal((await (await s.store()).unsent()).length, 1);
+  await s.press('Yes, remove it'); assert.equal((await (await s.store()).unsent()).length, 0);
+});
+test('signing out with unsent records warns, keeps them, and sends them next time', async () => {
+  const { api, open: again } = await returning({ unsent: true });
+  const s = await again(); await s.press('Sign out');
+  assert.match(s.text(), /1 record hasn't been sent/); assert.ok(api.signedIn);
+  await s.press('Sign out anyway'); assert.ok(s.button('Sign in'));
+  assert.equal((await (await s.store()).unsent()).length, 1);
+  api.offline = false; await signIn(s); await s.settle();
+  assert.ok(api.calls.some(([c]) => c === 'send')); assert.ok(s.button('All saved'));
+});
+test('signing out with no signal warns that signing in needs signal', async () => {
+  const { api, open: again } = await returning(); api.offline = true;
+  const s = await again(); await s.press('Sign out');
+  assert.match(s.text(), /need signal to sign in again/); assert.ok(api.signedIn);
+  await s.press('Cancel'); assert.match(s.text(), /Kia ora/);
+});
+test('signing out clears downloaded records from the device', async () => {
+  const s = await open(standIn()); await signIn(s);
+  await (await s.store()).received('hive_apiaries', [{ id: 'a', site_name: 'Secret Spot', received_at: '2026-01-01T00:00:00Z' }]);
+  await s.press('Sign out');
+  assert.equal((await (await s.store()).list('hive_apiaries')).length, 0);
+});
+test('switched off with unsent records: told they are kept', async () => {
+  const { api, open: again } = await returning({ unsent: true }); api.offline = false; api.me = null;
+  const s = await again();
+  assert.match(s.text(), /isn't on the hive team/); assert.match(s.text(), /1 record hasn't been sent/);
+  assert.ok(!api.calls.some(([c]) => c === 'send'));
+});
+test('a password reset by a manager is asked for at the next sync', async () => {
+  const s = await open(standIn({ members: [MIA] })); await signIn(s); s.close();
+  const api = standIn({ signedIn: true, me: { ...MIA, must_change_password: true } });
+  const t = await open(api, { factory: s.factory });
+  assert.match(t.text(), /Choose your own password/);
+});
+
+/* ---- New versions and installing ---- */
+
+test('a new version waits for Update, and does not disturb a form', async () => {
+  let ready; let applied = 0;
+  const s = await open(standIn(), { updates: { onReady: (fn) => { ready = fn; }, apply: () => { applied += 1; } } });
+  s.type('Email', 'half typed'); ready();
+  assert.equal(s.field('Email').value, 'half typed'); assert.equal(applied, 0);
+  await s.press('Update'); assert.equal(applied, 1);
+});
+test('iPhone people are told to add it to the Home Screen before signing in; not once installed', async () => {
+  const s = await open(standIn(), { device: { ios: true, installed: false } });
+  assert.match(s.text(), /Add to Home Screen/);
+  const t = await open(standIn(), { device: { ios: true, installed: true } });
+  assert.doesNotMatch(t.text(), /Add to Home Screen/);
+});
+test('Android people get an Install button when the phone offers it', async () => {
+  let offer; let asked = 0;
+  const s = await open(standIn(), { device: { ios: false, installed: false, onOffer: (fn) => { offer = fn; }, install: async () => { asked += 1; } } });
+  await signIn(s); assert.equal(s.button('Install app'), undefined);
+  offer(); await s.settle(); await s.press('Install app'); assert.equal(asked, 1);
 });

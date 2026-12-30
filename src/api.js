@@ -24,7 +24,25 @@ export function explain(error) {
   return error;
 }
 
-export function makeApi(client) {
+// Weak signal can leave a request hanging for minutes. Give up and treat it
+// as no signal: everything here is safe to send again.
+export function fetchWithin(ms, fetcher = (...a) => globalThis.fetch(...a)) {
+  return async (url, options = {}) => {
+    const stop = new AbortController();
+    let late = false;
+    const timer = setTimeout(() => { late = true; stop.abort(); }, ms);
+    options.signal?.addEventListener('abort', () => stop.abort());
+    try { return await fetcher(url, { ...options, signal: stop.signal }); } catch (e) {
+      throw late ? new TypeError('Failed to fetch') : e;
+    } finally { clearTimeout(timer); }
+  };
+}
+
+const USER = 'manawa-hives-user';
+
+// "saved" remembers who uses this device, apart from their login. A login can
+// expire while out of range, and their records must still open.
+export function makeApi(client, saved = globalThis.localStorage) {
   const session = async () => (await client.auth.getSession()).data.session;
   // For anything that needs a login. Without this check a request would go
   // out as a visitor, and "refused" would look like the record's fault.
@@ -40,16 +58,19 @@ export function makeApi(client) {
     throw error;
   }
   return {
-    async hasSession() { return !!(await session()); },
+    async savedUser() { return JSON.parse(saved.getItem(USER) || 'null')?.id ?? null; },
+    async savedEmail() { return JSON.parse(saved.getItem(USER) || 'null')?.email ?? ''; },
     async signIn(email, password) {
-      const { error } = await client.auth.signInWithPassword({ email, password });
+      const { data, error } = await client.auth.signInWithPassword({ email, password });
       // Any 400 here is a bad email or password. The code isn't always readable.
       if (error?.status === 400) throw problem('wrong-password');
       if (error?.status === 429) throw problem('refused', 'Too many tries. Wait a few minutes, then try again.');
       check(error);
+      saved?.setItem(USER, JSON.stringify({ id: data.user.id, email: data.user.email }));
+      return data.user.id;
     },
-    // This phone only. Works without signal.
-    async signOut() { await client.auth.signOut({ scope: 'local' }); },
+    // This device only. Works without signal.
+    async signOut() { saved.removeItem(USER); await client.auth.signOut({ scope: 'local' }); },
     async getEmail() { return (await session())?.user.email; },
     async getMe() {
       const s = await login();

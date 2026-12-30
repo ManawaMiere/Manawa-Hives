@@ -8,7 +8,7 @@ const kindOf = async (p) => { try { await p; return 'ok'; } catch (e) { return e
 
 test('sign in failures', async () => {
   const { makeApi } = await load();
-  const signIn = (error) => makeApi({ auth: { signInWithPassword: async () => ({ error }) } }).signIn('a', 'b');
+  const signIn = (error) => makeApi({ auth: { signInWithPassword: async () => ({ data: { user: { id: 'u1', email: 'a' } }, error }) } }).signIn('a', 'b');
   assert.equal(await kindOf(signIn(null)), 'ok');
   assert.equal(await kindOf(signIn({ status: 400, code: 'invalid_credentials' })), 'wrong-password');
   assert.equal(await kindOf(signIn({ status: 400, message: 'Invalid login credentials' })), 'wrong-password');
@@ -72,4 +72,20 @@ test('with the real Supabase library, an expired login and no signal means offli
   assert.equal(await kindOf(makeApi(client).getMe()), 'offline');
   assert.equal(await kindOf(makeApi(client).send('hive_hives', { id: '1' })), 'offline');
   assert.ok(kept.login, 'the saved login is still there');
+});
+
+test('who is signed in is remembered without needing the server, and forgotten on sign out', async () => {
+  const { makeApi } = await load();
+  const box = {}; const saved = { getItem: (k) => box[k] ?? null, setItem: (k, v) => { box[k] = v; }, removeItem: (k) => { delete box[k]; } };
+  const api = makeApi({ auth: { signInWithPassword: async () => ({ data: { user: { id: 'u1', email: 'mia@example.com' } }, error: null }), signOut: async () => ({}) } }, saved);
+  assert.equal(await api.savedUser(), null);
+  assert.equal(await api.signIn('mia@example.com', 'p'), 'u1');
+  assert.deepEqual([await api.savedUser(), await api.savedEmail()], ['u1', 'mia@example.com']);
+  await api.signOut(); assert.equal(await api.savedUser(), null);
+});
+test('a request that hangs on weak signal gives up as offline', async () => {
+  const { fetchWithin } = await load();
+  const never = (url, { signal }) => new Promise((ok, no) => { signal.addEventListener('abort', () => no(new Error('AbortError'))); });
+  await assert.rejects(fetchWithin(20, never)('https://example.com'), /Failed to fetch/);
+  assert.equal(await fetchWithin(1000, async () => 'answer')('x'), 'answer');
 });

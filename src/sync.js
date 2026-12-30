@@ -20,6 +20,8 @@ export function makeSync({ store, api }) {
     onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
     run,
     start,
+    // Resolves when nothing is being sent or fetched.
+    idle: () => running || Promise.resolve(),
   };
 
   async function report(state) {
