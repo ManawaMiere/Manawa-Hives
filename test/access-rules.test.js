@@ -535,6 +535,10 @@ test('only managers confirm, rule out, or record destroying and reporting', asyn
   const [r] = await alter(db, 'manager', 'hive_afb', V1, `stage = 'confirmed', known_on = '2026-01-02', hives = 2, destroyed_on = '2026-01-03', reported_on = '2026-01-04', reported_by = 'M'`); assert.equal(r.stage, 'confirmed');
   await assert.rejects(alter(db, 'beekeeper', 'hive_afb', V1, `notes = 'late'`), MANAGER);
 });
+test('a beekeeper cannot reopen a find a manager has ruled out', async () => {
+  const db = await filled(); await db.as('beekeeper', (q) => put(q, 'hive_afb', { ...AFB, id: V1 })); await alter(db, 'manager', 'hive_afb', V1, `stage = 'ruled_out'`);
+  await assert.rejects(alter(db, 'beekeeper', 'hive_afb', V1, `stage = 'suspected'`), /Only a manager/); assert.equal((await alter(db, 'manager', 'hive_afb', V1, `stage = 'suspected'`))[0].stage, 'suspected');
+});
 test('a find sent twice, after a manager has confirmed it in between, is not an error and undoes nothing', async () => {
   const db = await filled(); const row = { id: V1, created_at: T0, changed_at: T0, ...AFB }; await db.as('beekeeper', (q) => again(q, 'hive_afb', row)); await alter(db, 'manager', 'hive_afb', V1, `stage = 'confirmed', known_on = '2026-01-02', hives = 1`);
   await db.as('beekeeper', async (q) => assert.equal((await again(q, 'hive_afb', row))[0].stage, 'confirmed'));
