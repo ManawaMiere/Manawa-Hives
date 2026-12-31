@@ -15,7 +15,7 @@ export const QUESTIONS = [
   ['temper', 'Temperament', [['calm', 'Calm'], ['nervous', 'Nervous'], ['aggressive', 'Aggressive']], (a) => a],
   ['stores', 'Stores', [['good', 'Good'], ['low', 'Low'], ['none', 'None']], (a) => (a === 'None' ? 'No stores' : `Stores ${a.toLowerCase()}`)],
 ];
-const isAfb = (name) => /\bafb\b|foul ?brood/i.test(name);
+export const isAfb = (name) => /\bafb\b|foul ?brood/i.test(name);
 const sayChecked = (n) => (n === 1 ? '1 hive checked' : `${n} hives checked`);
 
 // app: { store, me, hiveHub(), lists, treatments, feeds, photos, hiveName(hive), watch(site, done) }

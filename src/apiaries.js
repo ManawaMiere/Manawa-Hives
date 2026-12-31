@@ -5,6 +5,7 @@ import { readSheet } from './excel.js';
 import { feedScreens } from './feeds.js';
 import { hiveName, hiveScreens } from './hives.js';
 import { planImport } from './import.js';
+import { harvestScreens } from './harvests.js';
 import { photoScreens } from './photos.js';
 import { byNewest, currentCounts, distanceKm, isoDay, matches, placed, readGps, same, sayDay, sayDistance, sayHives, sortSites } from './sites.js';
 import { treatmentScreens } from './treatments.js';
@@ -31,8 +32,9 @@ export function apiaryScreens(ui, app) {
   const feeds = feedScreens(ui, { ...app, hiveName });
   const photos = photoScreens(ui, { ...app, hiveName });
   const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, photos, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
+  const harvests = harvestScreens(ui, { ...app, hiveName });
   // The parts of a site's or hive's page about what was done there.
-  const records = (s, x, back) => Promise.all([visits, treatments, feeds].map((r) => r.section(s, x, back)));
+  const records = (s, x, back) => Promise.all([visits, treatments, feeds, harvests].map((r) => r.section(s, x, back)));
   const hives = hiveScreens(ui, { ...app, countAt, records, site: (id, message) => site(id, message) });
 
   /* ---- The list ---- */

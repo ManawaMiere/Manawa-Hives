@@ -1,4 +1,4 @@
-// The names crew choose from: feeds, treatments and problems. Crew see them
+// The names crew choose from: problems, feeds, treatments and honey. Crew see them
 // as tap buttons; managers change them on the Lists screen.
 import { same } from './sites.js';
 
@@ -7,16 +7,22 @@ export const KINDS = {
   problem: { title: 'Problems', add: 'Add problem' },
   feed: { title: 'Feeds', add: 'Add feed' },
   treatment: { title: 'Treatments', add: 'Add treatment', hint: 'Type each name as it is on the packet.' },
+  honey_type: { title: 'Honey types', add: 'Add honey type', hint: 'Spell each name as in Harvest Decs. It takes a different spelling as a new honey type.' },
+  blend: { title: 'Blends', add: 'Add blend', hint: 'Spell each name as in Harvest Decs.' },
 };
 
 // What every team starts with. The ids are fixed and never reused, so a
 // starting name isn't saved until someone changes it, and two managers
 // changing the same one change one record.
 const starter = (n, kind, place, name) => ({ id: `5f0a1c00-0000-4000-8000-${String(n).padStart(12, '0')}`, kind, name, place, active: true });
+const HONEY = ['Rewarewa', 'Rewarewa Blend', 'Manuka', 'Manuka Blend', 'FD Manuka 3/4 Tawari', 'Tawari', 'Tawari Blend', 'Clover', 'Clover Blend', 'Kanuka', 'Kanuka Blend', 'Hinai Blend', 'Bush Blend', 'Blend'];
+const NOT_BLENDS = ['FD Manuka 3/4 Tawari', 'Bush Blend'];
 export const STARTERS = [
   starter(1, 'feed', 10, 'Sugar syrup'),
   ...['Weak', 'Queen problem', 'Swarming', 'Mites', 'Sick brood', 'AFB suspected', 'Dead hive', 'Robbing', 'Wasps', 'Low stores']
     .map((name, i) => starter(101 + i, 'problem', (i + 1) * 10, name)),
+  ...HONEY.map((name, i) => starter(201 + i, 'honey_type', (i + 1) * 10, name)),
+  ...HONEY.filter((n) => !NOT_BLENDS.includes(n)).map((name, i) => starter(301 + i, 'blend', (i + 1) * 10, name)),
 ];
 
 // One kind's names in order, given the saved rows.
