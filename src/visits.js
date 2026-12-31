@@ -26,7 +26,7 @@ export function visitScreens(ui, app) {
   const summary = (v) => [known(v.hives_checked) && sayChecked(v.hives_checked), v.problems?.join(', '), ...found(v)].filter(Boolean).join(' · ');
 
   const afbNote = () => h('div', { class: 'card tip' }, h('p', {}, h('b', {}, 'Tell a manager today')),
-    h('p', {}, 'If it is AFB, the AFB Management Agency must be told in writing within 7 days of finding it.'), app.hiveHub());
+    h('p', {}, 'If it is AFB, it must be reported to NZ Bee Health & Biosecurity (NZBB) in HiveHub within 7 days of knowing. The infected hives must be destroyed within 7 days too.'), app.hiveHub());
 
   // The visits part of a site's page, or of one hive's page. "back" returns
   // to that page, with a message to show.

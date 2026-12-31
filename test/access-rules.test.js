@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { freshDb, bareDb, USERS, uid, MIGRATIONS } = require('./helpers/db');
 
-const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_photos', 'hive_lists', 'hive_harvests', 'hive_exports'];
+const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_photos', 'hive_lists', 'hive_harvests', 'hive_exports', 'hive_afb', 'hive_tasks', 'hive_settings'];
 const REFUSED = /permission denied|row-level security/;
 const C1 = uid(401);
 const A1 = uid(101), A2 = uid(102), H1 = uid(201), M1 = uid(301);
@@ -512,3 +512,51 @@ test('undoing 004 keeps the other lists', async () => {
   const db = await filled(); await db.as('manager', async (q) => { await put(q, 'hive_lists', { kind: 'feed', name: 'Syrup' }); await put(q, 'hive_lists', { kind: 'honey_type', name: 'Test Honey' }); });
   await db.pg.exec(MIGRATIONS.find((m) => m.name.startsWith('004')).undo); assert.deepEqual((await db.owner('select name from public.hive_lists')).map((r) => r.name), ['Syrup']);
 });
+
+/* ---- AFB finds, tasks and settings ---- */
+
+const AFB = { apiary_id: A1, stage: 'suspected', suspected_on: '2026-01-01' };
+const CONFIRMED = { ...AFB, stage: 'confirmed', known_on: '2026-01-02', hives: 1 };
+const TASK = { what: 'Fix the gate', due_on: '2026-02-01' };
+const SETTINGS = '5f0a1c00-0000-4000-8000-0000000009e7';
+const alter = (db, who, table, id, set, args = []) => db.as(who, async (q) => (await q(`update public.${table} set changed_at = now(), ${set} where id = $1 returning *`, [id, ...args])));
+const again = (q, table, row) => { const k = Object.keys(row); return q(`insert into public.${table} (${k}) values (${k.map((_, i) => `$${i + 1}`)}) on conflict (id) do update set ${k.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`)} returning *`, Object.values(row)); };
+
+test('AFB finds: the whole team reads them, managers and beekeepers start them, outsiders neither', async () => {
+  const db = await filled(); await db.as('beekeeper', (q) => put(q, 'hive_afb', AFB)); await db.as('manager', (q) => put(q, 'hive_afb', CONFIRMED));
+  for (const who of ['manager', 'beekeeper2', 'viewer']) await db.as(who, async (q) => assert.equal(await rowsIn(q, 'hive_afb'), 2, who)); await db.as('outsider', async (q) => assert.equal(await rowsIn(q, 'hive_afb'), 0));
+  for (const who of ['viewer', 'outsider']) await db.as(who, (q) => assert.rejects(put(q, 'hive_afb', AFB), REFUSED, who));
+});
+test('only managers confirm, rule out, or record destroying and reporting', async () => {
+  const db = await filled(); const MANAGER = /Only a manager/;
+  await db.as('beekeeper', async (q) => { for (const x of [CONFIRMED, { ...AFB, stage: 'ruled_out' }, { ...AFB, destroyed_on: '2026-01-02' }, { ...AFB, known_on: '2026-01-02' }]) await assert.rejects(put(q, 'hive_afb', x), MANAGER); await put(q, 'hive_afb', { ...AFB, id: V1 }); });
+  for (const set of [`stage = 'confirmed', known_on = '2026-01-02', hives = 1`, `stage = 'ruled_out'`, `destroyed_on = '2026-01-03'`]) await assert.rejects(alter(db, 'beekeeper', 'hive_afb', V1, set), MANAGER, set);
+  assert.equal((await alter(db, 'beekeeper', 'hive_afb', V1, `notes = 'mine'`)).length, 1); assert.equal((await alter(db, 'beekeeper2', 'hive_afb', V1, `notes = 'x'`)).length, 0); assert.equal((await alter(db, 'viewer', 'hive_afb', V1, `notes = 'x'`)).length, 0);
+  const [r] = await alter(db, 'manager', 'hive_afb', V1, `stage = 'confirmed', known_on = '2026-01-02', hives = 2, destroyed_on = '2026-01-03', reported_on = '2026-01-04', reported_by = 'M'`); assert.equal(r.stage, 'confirmed');
+  await assert.rejects(alter(db, 'beekeeper', 'hive_afb', V1, `notes = 'late'`), MANAGER);
+});
+test('a find sent twice, after a manager has confirmed it in between, is not an error and undoes nothing', async () => {
+  const db = await filled(); const row = { id: V1, created_at: T0, changed_at: T0, ...AFB }; await db.as('beekeeper', (q) => again(q, 'hive_afb', row)); await alter(db, 'manager', 'hive_afb', V1, `stage = 'confirmed', known_on = '2026-01-02', hives = 1`);
+  await db.as('beekeeper', async (q) => assert.equal((await again(q, 'hive_afb', row))[0].stage, 'confirmed'));
+});
+test('impossible finds, tasks and settings are refused', async () => {
+  const db = await filled(); const REASON = /check constraint|foreign key|not-null|out of range|invalid input/;
+  const bad = [...[{ stage: 'maybe' }, { suspected_on: '2099-01-01' }, { suspected_on: null }, { known_on: null }, { known_on: '2025-12-31' }, { known_on: '2099-01-01' }, { hives: null }, { hives: 0 }, { hives: 2001 }, { destroyed_on: '2025-12-31' }, { destroyed_on: '2099-01-01' }, { reported_on: '2026-01-01', reported_by: 'M' }, { reported_on: '2026-01-03' }, { reported_by: 'M' }, { severity: 'x' }, { apiary_id: null }, { apiary_id: uid(999) }, { hive_id: uid(999) }].map((x) => ['hive_afb', { ...CONFIRMED, ...x }]),
+    ['hive_afb', { ...AFB, known_on: null, reported_on: '2026-01-03', reported_by: 'M' }],
+    ...[{ what: ' ' }, { what: 'x'.repeat(501) }, { due_on: null }, { for_user: uid(999) }, { apiary_id: uid(999) }, { done_on: '2099-01-01', done_by: USERS.manager }].map((x) => ['hive_tasks', { ...TASK, ...x }]),
+    ...[{ id: V1 }, { dates: '[]' }, { done: '"x"' }, { dates: JSON.stringify({ a: 'x'.repeat(5001) }) }, { registration_number: 'x'.repeat(51) }, { dates_checked: '2099-01-01' }].map((x) => ['hive_settings', { id: SETTINGS, ...x }])];
+  await db.as('manager', async (q) => { for (const [t, x] of bad) await assert.rejects(put(q, t, x), REASON, `${t} ${JSON.stringify(x).slice(0, 150)}`); });
+});
+test('tasks: anyone but a viewer adds one and marks any done; only its maker or a manager changes the rest', async () => {
+  const db = await filled(); await db.as('beekeeper', (q) => put(q, 'hive_tasks', { ...TASK, id: V1, apiary_id: A1, for_user: USERS.beekeeper2 })); await db.as('viewer', async (q) => { assert.equal(await rowsIn(q, 'hive_tasks'), 1); await assert.rejects(put(q, 'hive_tasks', TASK), REFUSED); }); await db.as('outsider', async (q) => assert.equal(await rowsIn(q, 'hive_tasks'), 0));
+  const [d] = await alter(db, 'beekeeper2', 'hive_tasks', V1, `done_on = '2026-01-20'`); assert.equal(d.done_by, USERS.beekeeper2, 'who did it comes from the login'); const [u] = await alter(db, 'beekeeper2', 'hive_tasks', V1, 'done_on = null'); assert.equal(u.done_by, null);
+  await assert.rejects(alter(db, 'beekeeper2', 'hive_tasks', V1, `what = 'x'`), /Only the person who added/); await assert.rejects(alter(db, 'beekeeper2', 'hive_tasks', V1, `done_on = '2026-01-20', due_on = '2026-03-01'`), /Only the person who added/); assert.equal((await alter(db, 'viewer', 'hive_tasks', V1, `done_on = '2026-01-20'`)).length, 0);
+  assert.equal((await alter(db, 'beekeeper', 'hive_tasks', V1, `what = 'Fix both gates'`))[0].what, 'Fix both gates'); assert.equal((await alter(db, 'manager', 'hive_tasks', V1, `due_on = '2026-03-01'`)).length, 1);
+  await assert.rejects(alter(db, 'beekeeper', 'hive_tasks', V1, 'archived_at = now()'), /Only a manager can archive/);
+});
+test('who marked a task done is kept when someone else edits it later', async () => { const db = await filled(); await db.as('beekeeper', (q) => put(q, 'hive_tasks', { ...TASK, id: V1 })); await alter(db, 'beekeeper2', 'hive_tasks', V1, `done_on = '2026-01-20'`); const [r] = await alter(db, 'manager', 'hive_tasks', V1, `notes = 'n'`); assert.equal(r.done_by, USERS.beekeeper2); });
+test('settings: one row, managers only', async () => {
+  const db = await filled(); const row = { id: SETTINGS, created_at: T0, changed_at: T0, registration_number: 'T1', deca: true, dates: '{"adr":{"due":"06-01"}}', done: '{"adr":2026}' }; await db.as('manager', async (q) => { await again(q, 'hive_settings', row); await again(q, 'hive_settings', { ...row, changed_at: T1, deca: false }); assert.equal(await rowsIn(q, 'hive_settings'), 1); assert.equal((await q('select deca from public.hive_settings'))[0].deca, false); });
+  for (const who of ['beekeeper', 'viewer', 'outsider']) { await db.as(who, async (q) => { assert.equal(await rowsIn(q, 'hive_settings'), 0, who); await assert.rejects(again(q, 'hive_settings', row), REFUSED, who); }); assert.equal((await alter(db, who, 'hive_settings', SETTINGS, 'deca = true')).length, 0); }
+});
+test('the rule functions cannot be called from the app', async () => { const db = await filled(); assert.deepEqual(await db.owner(`select p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'hive_private' and p.proname in ('afb_rules', 'task_rules', 'keep_as_made') and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))`), []); });

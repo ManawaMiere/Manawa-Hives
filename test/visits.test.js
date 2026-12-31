@@ -67,7 +67,7 @@ test('people correct their own visits, managers any; a name no longer in the lis
   await m.press('Yes, remove it'); assert.ok(m.last(V).archived_at); assert.equal(m.title(), 'Bee Hill'); assert.equal(m.button('Visit 4 Jan 2026'), undefined);
 });
 test('AFB suspected shows the seven-day rule and HiveHub, until it is unticked', async () => {
-  const s = await at(); await s.press('Record visit'); assert.doesNotMatch(s.text(), /7 days/); s.pick('Problems', 'AFB suspected'); assert.match(s.text(), /within 7 days/); assert.ok(s.link('Open HiveHub'));
+  const s = await at(); await s.press('Record visit'); assert.doesNotMatch(s.text(), /7 days/); s.pick('Problems', 'AFB suspected'); assert.match(s.text(), /within 7 days/); assert.match(s.text(), /NZ Bee Health & Biosecurity \(NZBB\)/); assert.match(s.text(), /destroyed/); assert.doesNotMatch(s.text(), /Management Agency/); assert.ok(s.link('Open HiveHub'));
   await s.press('Save visit'); const b = s.doc.querySelector('.visits button'); b.click(); await s.settle(); assert.match(s.text(), /within 7 days/, 'and on the saved visit'); await s.press('Correct visit');
   assert.match(s.text(), /within 7 days/); s.pick('Problems', 'AFB suspected'); assert.doesNotMatch(s.text(), /7 days/);
 });
