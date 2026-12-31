@@ -17,7 +17,7 @@ export function seasonOf(day) {
 }
 export const sayBoxes = (n) => (n === 1 ? '1 box' : `${n} boxes`);
 
-// app: { store, me, home(message), hiveName(hive), lists, decsFile(back) }
+// app: { store, me, home(message), hiveName(hive), lists, afb, decsFile(back) }
 export function harvestScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const parts = makeParts(ui, app);
@@ -74,8 +74,10 @@ export function harvestScreens(ui, app) {
   async function edit(site, x, back) {
     const names = { honey: await app.lists.names('honey_type'), blend: await app.lists.names('blend') };
     const suspect = (await app.store().list('hive_visits')).some((v) => !v.archived_at && v.apiary_id === site.id && v.problems?.some(isAfb) && daysBetween(v.visited_on, isoDay()) <= YEAR);
+    const warning = await app.afb.warning(site);
+    const flagged = suspect || await app.afb.recent(site);
     const day = parts.box('Date', x?.harvested_on || isoDay(), { type: 'date', max: isoDay() });
-    const quarantine = parts.choices('Quarantine', [[false, 'No'], [true, 'Yes']], x ? [x.quarantine] : suspect ? [] : [false]);
+    const quarantine = parts.choices('Quarantine', [[false, 'No'], [true, 'Yes']], x ? [x.quarantine] : flagged ? [] : [false]);
     const rmp = x && parts.manager() && parts.box('RMP ID', x.rmp_id, { maxlength: '50' });
 
     const lines = [];
@@ -115,7 +117,7 @@ export function harvestScreens(ui, app) {
       const done = { text: 'Saved.', good: true };
       if (x) await open(saved, back, done); else await back(done);
     }), h('p', { class: 'hint' }, site.site_name), day.el, holder, !x && more,
-    suspect && h('div', { class: 'card tip' }, h('p', {}, h('b', {}, 'AFB was suspected here in the last 12 months')), h('p', {}, 'Ask a manager if you are not sure whether this honey is in quarantine.')),
+    warning || (flagged && h('div', { class: 'card tip' }, h('p', {}, h('b', {}, 'AFB was suspected here in the last 12 months')), h('p', {}, 'Ask a manager if you are not sure whether this honey is in quarantine.'))),
     quarantine.el, rmp && rmp.el, go), { back: () => (x ? open(x, back) : back()), narrow: true, typing: true });
   }
 

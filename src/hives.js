@@ -12,7 +12,7 @@ export const hiveName = (h) => (h.label_number ? `Hive ${h.label_number}` : h.de
 
 // app: { store, me, home(message), site(id, message), records(site, hive, back) } where site()
 // opens a site's page and records() makes the parts of a hive's page about its
-// visits, treatments and feeds.
+// visits, treatments, feeds and tasks. afb warns about moving hives.
 export function hiveScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const canChange = () => app.me().role !== 'viewer';
@@ -147,14 +147,16 @@ export function hiveScreens(ui, app) {
     const sites = (await list('hive_apiaries')).filter((s) => s.id !== from.id && !s.archived_at);
     const day = field('Date moved', { type: 'date', max: isoDay() });
     day.input.value = isoDay();
-    const place = h('div', {}, pickSite(sites, (s) => confirm(s)));
-    const confirm = (to) => {
+    const leaving = await app.afb.warning(from);
+    const place = h('div', {}, leaving, pickSite(sites, (s) => confirm(s)));
+    const confirm = async (to) => {
+      const arriving = await app.afb.warning(to);
       const go = button('Move here', () => working(go, say, async () => {
         if (!day.input.value || day.input.value > isoDay()) { say("Enter the date moved. It can't be in the future."); return; }
         await app.store().saveAll([[HIVES, { id: x.id, apiary_id: to.id }], ['hive_moves', { hive_id: x.id, from_apiary_id: from.id, to_apiary_id: to.id, moved_on: day.input.value }]]);
         await hive(x.id, { text: `Moved from ${from.site_name}. The counts at both sites haven't changed, so add new ones if needed.`, good: true });
       }), 'gold');
-      place.replaceChildren(h('div', { class: 'card' }, h('p', {}, `${hiveName(x)} moves from `, h('b', {}, from.site_name), ' to ', h('b', {}, to.site_name), '.'), day.el, go, button('Choose another site', () => move(x, from), 'plain')));
+      place.replaceChildren(...[leaving, arriving].filter(Boolean), h('div', { class: 'card' }, h('p', {}, `${hiveName(x)} moves from `, h('b', {}, from.site_name), ' to ', h('b', {}, to.site_name), '.'), day.el, go, button('Choose another site', () => move(x, from), 'plain')));
       go.focus();
     };
     const say = screen('Move to which site?', place, { back: () => hive(x.id), narrow: true });

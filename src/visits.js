@@ -18,15 +18,15 @@ export const QUESTIONS = [
 export const isAfb = (name) => /\bafb\b|foul ?brood/i.test(name);
 const sayChecked = (n) => (n === 1 ? '1 hive checked' : `${n} hives checked`);
 
-// app: { store, me, hiveHub(), lists, treatments, feeds, photos, hiveName(hive), watch(site, done) }
+// app: { store, me, hiveHub(), lists, treatments, feeds, photos, afb, hiveName(hive), watch(site, done) }
 export function visitScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const { choices, ...parts } = makeParts(ui, app);
   const found = (v) => QUESTIONS.filter(([key]) => known(v[key])).map(([key, , answers, say]) => say(answers.find(([value]) => value === v[key])?.[1] ?? String(v[key])));
   const summary = (v) => [known(v.hives_checked) && sayChecked(v.hives_checked), v.problems?.join(', '), ...found(v)].filter(Boolean).join(' · ');
 
-  const afbNote = () => h('div', { class: 'card tip' }, h('p', {}, h('b', {}, 'Tell a manager today')),
-    h('p', {}, 'If it is AFB, it must be reported to NZ Bee Health & Biosecurity (NZBB) in HiveHub within 7 days of knowing. The infected hives must be destroyed within 7 days too.'), app.hiveHub());
+  const afbNote = (find) => h('div', { class: 'card tip' }, h('p', {}, h('b', {}, 'Tell a manager today')),
+    h('p', {}, 'If it is AFB, it must be reported to NZ Bee Health & Biosecurity (NZBB) in HiveHub within 7 days of knowing. The infected hives must be destroyed within 7 days too.'), find, app.hiveHub());
 
   // The visits part of a site's page, or of one hive's page. "back" returns
   // to that page, with a message to show.
@@ -54,7 +54,7 @@ export function visitScreens(ui, app) {
     let say;
     const actions = parts.actions(v, VISITS, 'visit', [parts.mine(v) && button('Correct visit', () => edit(site, hive, v, back, also.length > 0))],
       { say: () => say, back, warning: also.length ? ' The treatment or feed recorded with it will stay.' : '' });
-    say = screen(`Visit, ${sayDay(v.visited_on)}`, h('div', {}, h('p', { class: 'under' }, words), v.problems?.some(isAfb) && afbNote(),
+    say = screen(`Visit, ${sayDay(v.visited_on)}`, h('div', {}, h('p', { class: 'under' }, words), v.problems?.some(isAfb) && afbNote(await app.afb.offer(site, hive, v, again)),
       parts.facts([['Hives checked', known(v.hives_checked) && String(v.hives_checked)], ['Problems', v.problems?.join(', ')],
         ...QUESTIONS.map(([key, question, answers]) => [question, known(v[key]) && `${answers.find(([value]) => value === v[key])?.[1] ?? v[key]}${key === 'strength' ? ' of 5' : ''}`]),
         ['Notes', v.notes], ['Recorded by', await parts.by(v)]]),
@@ -109,7 +109,8 @@ export function visitScreens(ui, app) {
         hives_checked: typed ? Number(typed) : null, problems: problems.value(), notes: blank(notes.input.value),
         ...Object.fromEntries(questions.map(([key, c]) => [key, c.value()[0] ?? null])) }], ...more.map(([table, r]) => [table, { ...where, visit_id: id, ...r.row }])]);
       const done = { text: hasMore && v.visited_on !== saved.visited_on ? 'Saved. The treatment or feed recorded with it keeps its own date.' : 'Saved.', good: true };
-      if (v || photosNext) await open(saved, back, done); else await back(done);
+      // Straight to the visit when AFB is suspected, where its find is started.
+      if (v || photosNext || saved.problems.some(isAfb)) await open(saved, back, done); else await back(done);
     });
     // Saved first, because phones can shut the app while the camera is open.
     const goPhotos = button('Save and add photos', () => save(goPhotos, true));

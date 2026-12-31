@@ -2,6 +2,7 @@
 // Managers can also bring in a list of sites from Excel.
 // Everything is read from and saved to this device; sync does the sending.
 import { readSheet } from './excel.js';
+import { afbScreens } from './afb.js';
 import { decsScreens } from './decsfile.js';
 import { feedScreens } from './feeds.js';
 import { hiveName, hiveScreens } from './hives.js';
@@ -9,6 +10,7 @@ import { planImport } from './import.js';
 import { harvestScreens } from './harvests.js';
 import { photoScreens } from './photos.js';
 import { byNewest, currentCounts, distanceKm, isoDay, matches, placed, readGps, same, sayDay, sayDistance, sayHives, sortSites } from './sites.js';
+import { taskScreens } from './tasks.js';
 import { treatmentScreens } from './treatments.js';
 import { visitScreens } from './visits.js';
 
@@ -32,12 +34,15 @@ export function apiaryScreens(ui, app) {
   const treatments = treatmentScreens(ui, { ...app, hiveName });
   const feeds = feedScreens(ui, { ...app, hiveName });
   const photos = photoScreens(ui, { ...app, hiveName });
-  const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, photos, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
+  const hiveHub = () => link('Open HiveHub', HIVEHUB);
+  const afb = afbScreens(ui, { ...app, hiveName, hiveHub });
+  const tasks = taskScreens(ui, { ...app, hiveName });
+  const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, photos, afb, hiveHub, watch: (s, done) => hives.watch(s, done) });
   const decs = decsScreens(ui, { ...app, hiveName, openHarvest: (x, back) => harvests.open(x, back) });
-  const harvests = harvestScreens(ui, { ...app, hiveName, decsFile: (back) => decs.main(back) });
+  const harvests = harvestScreens(ui, { ...app, hiveName, afb, decsFile: (back) => decs.main(back) });
   // The parts of a site's or hive's page about what was done there.
-  const records = (s, x, back) => Promise.all([visits, treatments, feeds, harvests].map((r) => r.section(s, x, back)));
-  const hives = hiveScreens(ui, { ...app, countAt, records, site: (id, message) => site(id, message) });
+  const records = (s, x, back) => Promise.all([x && afb.banner(s, x, back), ...[visits, treatments, feeds, harvests, tasks].map((r) => r.section(s, x, back)), !x && afb.section(s, back)]);
+  const hives = hiveScreens(ui, { ...app, countAt, records, afb, site: (id, message) => site(id, message) });
 
   /* ---- The list ---- */
 
@@ -103,7 +108,9 @@ export function apiaryScreens(ui, app) {
     };
     const older = counts.slice(1, 6);
     const watching = await hives.section(s);
-    const done = await records(s, null, (said) => site(id, said));
+    const again = (said) => site(id, said);
+    const alarm = await afb.banner(s, null, again);
+    const done = await records(s, null, again);
 
     const actions = h('div', { class: 'stack' });
     const showActions = () => actions.replaceChildren(...[
@@ -122,7 +129,7 @@ export function apiaryScreens(ui, app) {
 
     screen(s.site_name, h('div', {},
       h('p', { class: 'under' }, `${s.apiary_number} · ${s.source}`, s.archived_at ? h('span', { class: 'tag' }, 'Archived') : !s.active && h('span', { class: 'tag' }, 'Not in use')),
-      h('div', { class: 'card' }, h('p', { class: 'big' }, latest ? sayHives(latest.hive_count) : 'Not counted yet'),
+      alarm, h('div', { class: 'card' }, h('p', { class: 'big' }, latest ? sayHives(latest.hive_count) : 'Not counted yet'),
         latest && h('ul', { class: 'counts' }, countRow(latest)),
         canCount() && !s.archived_at && button('Add count', () => count(s, null))),
       done, watching,
@@ -242,5 +249,7 @@ export function apiaryScreens(ui, app) {
     });
   }
 
-  return { list, due: treatments.due, openLabel: hives.openLabel, harvests: () => harvests.overview() };
+  return { list, tasks: () => tasks.main(),
+    // What Home shows first, most serious on top.
+    due: async (back) => (await Promise.all([afb, treatments, tasks].map((x) => x.due(back)))).filter(Boolean), openLabel: hives.openLabel, harvests: () => harvests.overview() };
 }

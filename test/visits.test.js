@@ -68,7 +68,7 @@ test('people correct their own visits, managers any; a name no longer in the lis
 });
 test('AFB suspected shows the seven-day rule and HiveHub, until it is unticked', async () => {
   const s = await at(); await s.press('Record visit'); assert.doesNotMatch(s.text(), /7 days/); s.pick('Problems', 'AFB suspected'); assert.match(s.text(), /within 7 days/); assert.match(s.text(), /NZ Bee Health & Biosecurity \(NZBB\)/); assert.match(s.text(), /destroyed/); assert.doesNotMatch(s.text(), /Management Agency/); assert.ok(s.link('Open HiveHub'));
-  await s.press('Save visit'); const b = s.doc.querySelector('.visits button'); b.click(); await s.settle(); assert.match(s.text(), /within 7 days/, 'and on the saved visit'); await s.press('Correct visit');
+  await s.press('Save visit'); assert.match(s.title(), /^Visit,/); assert.match(s.text(), /within 7 days/, 'and on the saved visit'); await s.press('Correct visit');
   assert.match(s.text(), /within 7 days/); s.pick('Problems', 'AFB suspected'); assert.doesNotMatch(s.text(), /7 days/);
 });
 test('adding a hive to watch during a visit keeps what was typed', async () => {

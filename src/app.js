@@ -19,10 +19,10 @@ const ROLES = {
 const OFFLINE = 'No internet. Check your signal and try again.';
 const NOT_ON_TEAM = "This login isn't on the hive team, or has been switched off. Ask a manager.";
 
-const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_photos: 'Photo', hive_harvests: 'Harvest', hive_exports: 'File for Harvest Decs', hive_lists: 'List name' };
+const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_photos: 'Photo', hive_harvests: 'Harvest', hive_exports: 'File for Harvest Decs', hive_afb: 'AFB find', hive_tasks: 'Task', hive_lists: 'List name' };
 const describe = ({ table, row }) => row?.site_name || row?.label_number || row?.description
   || (table === 'hive_counts' && row ? `${row.hive_count} hives` : '') || (table === 'hive_visits' && row ? `Visit, ${sayDay(row.visited_on)}` : '')
-  || row?.product || row?.feed || (table === 'hive_harvests' && row ? `${row.boxes} × ${row.honey_type}` : '') || (table === 'hive_lists' && row?.name) || KINDS[table];
+  || row?.product || row?.feed || row?.what || (table === 'hive_harvests' && row ? `${row.boxes} × ${row.honey_type}` : '') || (table === 'hive_lists' && row?.name) || KINDS[table];
 const records = (n) => (n === 1 ? '1 record' : `${n} records`);
 const haven = (n) => `${records(n)} ${n === 1 ? "hasn't" : "haven't"} been sent.`;
 
@@ -318,8 +318,8 @@ export async function startApp({ root, api, version, openStore, updates, device 
     const due = h('div', {});
     const using = store;
     const fill = async () => {
-      const card = await apiaries.due((said) => home(said));
-      if (using === store && card?.textContent !== due.firstChild?.textContent) due.replaceChildren(...[card].filter(Boolean));
+      const cards = await apiaries.due((said) => home(said));
+      if (using === store && cards.map((c) => c.textContent).join('') !== due.textContent) due.replaceChildren(...cards);
     };
     screen(`Kia ora, ${me.display_name}`, h('div', {},
       h('div', { class: 'card' }, h('p', { class: 'you' }, 'Signed in as ', h('b', {}, ROLES[me.role][0]))),
@@ -328,6 +328,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
         button('Apiaries', () => apiaries.list(), 'gold'),
         button('Scan hive', () => labels.scan()),
         button('Harvests', () => apiaries.harvests()),
+        button('Tasks', () => apiaries.tasks()),
         me.role === 'manager' && button('Lists', () => lists.lists()),
         me.role === 'manager' && button('Print labels', () => labels.print()),
         me.role === 'manager' && button('Users', () => usersScreen()),
