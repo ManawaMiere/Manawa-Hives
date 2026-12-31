@@ -5,7 +5,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { freshDb, bareDb, USERS, uid, MIGRATIONS } = require('./helpers/db');
 
-const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_photos', 'hive_lists'];
+const TABLES = ['hive_members', 'hive_apiaries', 'hive_hives', 'hive_moves', 'hive_changes', 'hive_counts', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_photos', 'hive_lists', 'hive_harvests', 'hive_exports'];
 const REFUSED = /permission denied|row-level security/;
 const C1 = uid(401);
 const A1 = uid(101), A2 = uid(102), H1 = uid(201), M1 = uid(301);
@@ -406,6 +406,7 @@ const FIELD = {
   hive_treatments: { row: { apiary_id: A1, product: 'Strips', date_in: '2026-01-01' }, set: `date_out = '2026-02-01'`, add: ['manager', 'beekeeper'], any: ['manager', 'beekeeper'], own: ['manager', 'beekeeper'] },
   hive_feeds: { row: { apiary_id: A1, feed: 'Syrup', fed_on: '2026-01-01' }, set: `note = 'n'`, add: ['manager', 'beekeeper'], any: ['manager'], own: ['manager', 'beekeeper'] },
   hive_photos: { row: { apiary_id: A1, taken_at: '2026-01-01T00:00:00Z', bytes: 1000 }, set: `caption = 'n'`, add: ['manager', 'beekeeper'], any: ['manager'], own: ['manager', 'beekeeper'] },
+  hive_harvests: { row: { apiary_id: A1, harvested_on: '2026-01-01', honey_type: 'Test Honey', box_type: 'FD', boxes: 5 }, set: `note = 'n'`, add: ['manager', 'beekeeper'], any: ['manager'], own: ['manager', 'beekeeper'] },
   hive_lists: { row: { kind: 'feed', name: 'Syrup' }, set: `name = 'Sugar'`, add: ['manager'], any: ['manager'], own: ['manager'] },
 };
 let next = 600;
@@ -468,4 +469,46 @@ test('photo files: private, members only, right names only, never replaced or de
   await db.as('outsider', async (q) => assert.equal(await seen(q), 0)); await db.asVisitor(async (q) => assert.equal(await seen(q), 0));
   await db.owner(`insert into storage.objects (bucket_id, name) values ('someone-elses', 'secret')`); await db.as('manager', async (q) => assert.equal(await seen(q), 1));
   await db.owner('update public.hive_members set active = false where user_id = $1', [USERS.viewer]); await db.as('viewer', async (q) => assert.equal(await seen(q), 0));
+});
+
+/* ---- Harvests and the files made from them ---- */
+
+const HARVEST = FIELD.hive_harvests.row;
+const FILE = { file_name: 'Test.xlsx', lines: JSON.stringify([{ id: V1, boxes: 5 }]) };
+test('impossible harvests are refused', async () => {
+  const db = await filled(); const REASON = /check constraint|foreign key|out of range|not-null|invalid input/;
+  const bad = [{ boxes: 0 }, { boxes: -1 }, { boxes: 2001 }, { boxes: '2.5' }, { box_type: '1/2' }, { box_type: null }, { harvested_on: '2099-01-01' }, { harvested_on: null }, { honey_type: ' ' }, { honey_type: null }, { blend: '' }, { hives: -1 }, { hives: 2001 },
+    { pallet: '' }, { pallet: 'n1' }, { pallet: ' N1' }, { pallet: 'N'.repeat(51) }, { rmp_id: ' ' }, { rmp_id: null }, { quarantine: null }, { note: 'x'.repeat(2001) }, { apiary_id: uid(999) }];
+  await db.as('manager', async (q) => { for (const x of bad) await assert.rejects(put(q, 'hive_harvests', { ...HARVEST, ...x }), REASON, JSON.stringify(x)); });
+});
+test('a harvest with everything is accepted, and with no pallet yet it starts as not quarantined, MNZ01', async () => {
+  const db = await filled();
+  await db.as('beekeeper', async (q) => {
+    await put(q, 'hive_harvests', { ...HARVEST, box_type: '3/4', blend: 'Test Blend', hives: 12, pallet: 'N1', quarantine: true, rmp_id: 'ABC02', note: 'n' }); await put(q, 'hive_harvests', { ...HARVEST, id: V1 });
+    const [h] = await q('select * from public.hive_harvests where id = $1', [V1]); assert.deepEqual([h.pallet, h.quarantine, h.rmp_id, h.hives], [null, false, 'MNZ01', null]);
+  });
+});
+test('files made for Harvest Decs: managers only', async () => {
+  const db = await filled(); await db.as('manager', (q) => put(q, 'hive_exports', FILE));
+  for (const who of ['beekeeper', 'viewer', 'outsider']) await db.as(who, async (q) => { assert.equal(await rowsIn(q, 'hive_exports'), 0, who); await assert.rejects(put(q, 'hive_exports', FILE), REFUSED, who); });
+  await db.as('manager', async (q) => { const [f] = await q('select * from public.hive_exports'); assert.equal(f.created_by, USERS.manager); assert.deepEqual(f.lines, [{ id: V1, boxes: 5 }]); });
+});
+test('a file, once made, stays as it was; sending it twice is not an error', async () => {
+  const db = await filled(); await db.as('manager', (q) => put(q, 'hive_exports', { ...FILE, id: V1 }));
+  const again = (q, x = {}) => q(`insert into public.hive_exports (id, created_at, changed_at, file_name, lines) values ($1, $2, $2, $3, $4) on conflict (id) do update set changed_at = excluded.changed_at, file_name = excluded.file_name, lines = excluded.lines`, [V1, T0, x.file_name || FILE.file_name, x.lines || FILE.lines]);
+  await db.as('manager', async (q) => {
+    await again(q); await assert.rejects(again(q, { file_name: 'Other.xlsx' }), /can't be changed/); await assert.rejects(again(q, { lines: '[{"id":"x"}]' }), /can't be changed/); await assert.rejects(q('update public.hive_exports set archived_at = now()'), /can't be changed/);
+    assert.equal((await q('select file_name from public.hive_exports'))[0].file_name, 'Test.xlsx');
+  });
+  assert.equal((await db.owner(`select 1 from public.hive_changes where table_name = 'hive_exports'`)).length, 0);
+});
+test('impossible files are refused', async () => {
+  const db = await filled(); await db.as('manager', async (q) => { for (const x of [{ file_name: ' ' }, { file_name: 'x'.repeat(201) }, { lines: '[]' }, { lines: '{}' }, { lines: '"x"' }, { lines: null }, { lines: JSON.stringify(Array(2001).fill(1)) }]) await assert.rejects(put(q, 'hive_exports', { ...FILE, ...x }), /check constraint|not-null|array length/, String(x.lines ?? x.file_name).slice(0, 20)); });
+});
+test('honey types and blends are list kinds; a beekeeper still cannot add one', async () => {
+  const db = await filled(); for (const kind of ['honey_type', 'blend']) { await db.as('manager', (q) => put(q, 'hive_lists', { kind, name: 'Test Honey' })); await db.as('beekeeper', (q) => assert.rejects(put(q, 'hive_lists', { kind, name: 'Other' }), REFUSED)); }
+});
+test('undoing 004 keeps the other lists', async () => {
+  const db = await filled(); await db.as('manager', async (q) => { await put(q, 'hive_lists', { kind: 'feed', name: 'Syrup' }); await put(q, 'hive_lists', { kind: 'honey_type', name: 'Test Honey' }); });
+  await db.pg.exec(MIGRATIONS.find((m) => m.name.startsWith('004')).undo); assert.deepEqual((await db.owner('select name from public.hive_lists')).map((r) => r.name), ['Syrup']);
 });
