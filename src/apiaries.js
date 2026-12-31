@@ -6,6 +6,7 @@ import { afbScreens } from './afb.js';
 import { decsScreens } from './decsfile.js';
 import { feedScreens } from './feeds.js';
 import { hiveName, hiveScreens } from './hives.js';
+import { hiveHubScreens } from './hivehub.js';
 import { planImport } from './import.js';
 import { harvestScreens } from './harvests.js';
 import { photoScreens } from './photos.js';
@@ -35,7 +36,8 @@ export function apiaryScreens(ui, app) {
   const feeds = feedScreens(ui, { ...app, hiveName });
   const photos = photoScreens(ui, { ...app, hiveName });
   const hiveHub = () => link('Open HiveHub', HIVEHUB);
-  const afb = afbScreens(ui, { ...app, hiveName, hiveHub });
+  const afb = afbScreens(ui, { ...app, hiveName, hiveHub, report: (f, back) => hub.report(f, back) });
+  const hub = hiveHubScreens(ui, { ...app, hiveHub, afbList: (keep, back) => afb.list(keep, back) });
   const tasks = taskScreens(ui, { ...app, hiveName });
   const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, photos, afb, hiveHub, watch: (s, done) => hives.watch(s, done) });
   const decs = decsScreens(ui, { ...app, hiveName, openHarvest: (x, back) => harvests.open(x, back) });
@@ -134,7 +136,8 @@ export function apiaryScreens(ui, app) {
         canCount() && !s.archived_at && button('Add count', () => count(s, null))),
       done, watching,
       h('div', { class: 'pair' },
-        placed(s) && link('Directions', `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`), link('Open HiveHub', HIVEHUB)),
+        placed(s) && link('Directions', `https://www.google.com/maps/dir/?api=1&destination=${s.lat},${s.lng}`), hiveHub()),
+      isManager() && button('HiveHub sheet', () => hub.siteSheet(s, () => site(id))),
       h('dl', { class: 'card' }, [fact('Access', s.access_notes), fact('Landowner', s.landowner_name), fact('Phone', tel), fact('Address', s.address),
         fact('GPS', placed(s) ? `${s.lat}, ${s.lng}` : 'Not set'), fact('HiveHub', s.hivehub_ref)].filter(Boolean).flat()),
       older.length > 0 && h('div', { class: 'card' }, h('h2', {}, 'Earlier counts'), h('ul', { class: 'counts' }, older.map(countRow))),
@@ -249,7 +252,7 @@ export function apiaryScreens(ui, app) {
     });
   }
 
-  return { list, tasks: () => tasks.main(),
+  return { list, tasks: () => tasks.main(), hiveHub: () => hub.main(),
     // What Home shows first, most serious on top.
-    due: async (back) => (await Promise.all([afb, treatments, tasks].map((x) => x.due(back)))).filter(Boolean), openLabel: hives.openLabel, harvests: () => harvests.overview() };
+    due: async (back) => (await Promise.all([afb, hub, treatments, tasks].map((x) => x.due(back)))).filter(Boolean), openLabel: hives.openLabel, harvests: () => harvests.overview() };
 }

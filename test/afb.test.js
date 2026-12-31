@@ -30,7 +30,7 @@ test('Home shows each deadline apart, most urgent first, and keeps overdue ones 
 });
 test('confirming needs the day it was known, which is never filled in for them', async () => {
   const s = await site('manager', [find('f')]); await s.press('AFB suspected, Bee Hill'); await s.press('Confirm AFB'); assert.equal(s.field('Date you knew it was AFB').value, ''); await s.press('Save find'); assert.match(s.text(), /Enter the date you knew/); s.type('Date you knew it was AFB', day(-4)); await s.press('Save find'); assert.match(s.text(), /before the date suspected/); s.type('Date you knew it was AFB', day(1)); await s.press('Save find'); assert.match(s.text(), /future/);
-  s.type('Date you knew it was AFB', day(-1)); s.type('Hives with AFB', '0'); await s.press('Save find'); assert.match(s.text(), /1 to 2000/); s.type('Hives with AFB', '2'); s.pick('How bad', 'Heavy'); s.pick('Robbed out', 'Yes'); s.type('Possible source', 'Bought hive'); assert.equal(s.sent.length, 0); await s.press('Save find');
+  s.type('Date you knew it was AFB', day(-1)); s.type('Hives with AFB', '0'); await s.press('Save find'); assert.match(s.text(), /1 to 2000/); s.type('Hives with AFB', '2'); s.pick('How bad', 'Heavy: 5 or more frames'); s.pick('Robbed out', 'Yes'); s.type('Possible source', 'Bought hive'); assert.equal(s.sent.length, 0); await s.press('Save find');
   const f = s.last(F); assert.deepEqual([f.stage, f.known_on, f.hives, f.severity, f.robbed_out, f.source_note], ['confirmed', day(-1), 2, 'heavy', true, 'Bought hive']); assert.match(s.text(), /Report to NZBB: 6 days left/);
 });
 test('destroyed and reported close it; the app says it reports nothing itself', async () => {

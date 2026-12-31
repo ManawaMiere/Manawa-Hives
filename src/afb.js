@@ -7,7 +7,8 @@ import { byDay, daysBetween, isoDay, sayDay } from './sites.js';
 const FINDS = 'hive_afb';
 const DAYS = 7;
 const YEAR = 365;
-const HOW_BAD = [['light', 'Light'], ['moderate', 'Moderate'], ['heavy', 'Heavy']];
+// As on NZBB's report form.
+const HOW_BAD = [['light', 'Light: 1 or 2 cells'], ['moderate', 'Moderate: 1 to 4 frames'], ['heavy', 'Heavy: 5 or more frames']];
 const NAMES = { suspected: 'AFB suspected', confirmed: 'AFB confirmed', ruled_out: 'Not AFB' };
 
 // Days left to act on a confirmed find: 0 on the last day, below 0 once late.
@@ -15,7 +16,7 @@ export const left = (f, today = isoDay()) => DAYS - daysBetween(f.known_on, toda
 const sayLeft = (n) => (n < 0 ? `Overdue by ${n === -1 ? '1 day' : `${-n} days`}` : n === 0 ? 'due today' : n === 1 ? '1 day left' : `${n} days left`);
 const isOpen = (f) => !f.archived_at && (f.stage === 'suspected' || (f.stage === 'confirmed' && !(f.destroyed_on && f.reported_on)));
 
-// app: { store, me, hiveName(hive), hiveHub() }
+// app: { store, me, hiveName(hive), hiveHub(), report(find, back) }
 export function afbScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const parts = makeParts(ui, app);
@@ -149,6 +150,7 @@ export function afbScreens(ui, app) {
       manager && f.stage === 'suspected' && button('Confirm AFB', () => edit(site, hive, f, back, { stage: 'confirmed' }), 'gold'),
       manager && f.stage === 'confirmed' && !f.destroyed_on && button('Record destroyed', () => record(f, back, false), 'gold'),
       manager && f.stage === 'confirmed' && !f.reported_on && button('Record reported', () => record(f, back, true), 'gold'),
+      manager && f.stage === 'confirmed' && button('HiveHub report sheet', () => app.report(f, () => open(f, back))),
       manager && f.stage !== 'ruled_out' && button('Not AFB', ruleOut),
       manager && f.stage === 'ruled_out' && button('Open it again', () => set({ stage: f.known_on ? 'confirmed' : 'suspected' }, 'Open again.')),
       mine && f.stage !== 'ruled_out' && button('Change find', () => edit(site, hive, f, back)),
@@ -161,5 +163,7 @@ export function afbScreens(ui, app) {
     { message, back: () => back(), narrow: true });
   }
 
-  return { due, banner, warning, recent, section, offer };
+  // Rows for another screen. Not reported yet first, then the newest.
+  const list = async (keep, back) => Promise.all((await all()).filter(keep).sort((a, b) => Number(Boolean(a.reported_on)) - Number(Boolean(b.reported_on)) || byDay('suspected_on')(a, b)).map((f) => row(f, back)));
+  return { list, due, banner, warning, recent, section, offer };
 }

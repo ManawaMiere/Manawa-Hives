@@ -19,7 +19,7 @@ const ROLES = {
 const OFFLINE = 'No internet. Check your signal and try again.';
 const NOT_ON_TEAM = "This login isn't on the hive team, or has been switched off. Ask a manager.";
 
-const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_photos: 'Photo', hive_harvests: 'Harvest', hive_exports: 'File for Harvest Decs', hive_afb: 'AFB find', hive_tasks: 'Task', hive_lists: 'List name' };
+const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_photos: 'Photo', hive_harvests: 'Harvest', hive_exports: 'File for Harvest Decs', hive_afb: 'AFB find', hive_tasks: 'Task', hive_settings: 'Our details and dates', hive_lists: 'List name' };
 const describe = ({ table, row }) => row?.site_name || row?.label_number || row?.description
   || (table === 'hive_counts' && row ? `${row.hive_count} hives` : '') || (table === 'hive_visits' && row ? `Visit, ${sayDay(row.visited_on)}` : '')
   || row?.product || row?.feed || row?.what || (table === 'hive_harvests' && row ? `${row.boxes} × ${row.honey_type}` : '') || (table === 'hive_lists' && row?.name) || KINDS[table];
@@ -329,6 +329,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
         button('Scan hive', () => labels.scan()),
         button('Harvests', () => apiaries.harvests()),
         button('Tasks', () => apiaries.tasks()),
+        me.role === 'manager' && button('HiveHub', () => apiaries.hiveHub()),
         me.role === 'manager' && button('Lists', () => lists.lists()),
         me.role === 'manager' && button('Print labels', () => labels.print()),
         me.role === 'manager' && button('Users', () => usersScreen()),

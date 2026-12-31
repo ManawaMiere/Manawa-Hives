@@ -176,3 +176,10 @@ summary { min-height: 48px; display: flex; align-items: center; cursor: pointer;
 .alarm .person { background: #FFF; }
 .alarm .btn { margin-top: 10px; }
 .need { display: block; }
+.sheet-lines { list-style: none; margin: 0 0 14px; padding: 0; }
+.sheet-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 60px; padding: 6px 0; }
+.sheet-line + .sheet-line { border-top: 1px solid var(--border); }
+.sheet-line small { display: block; color: var(--text-2); font-size: 15px; }
+.sheet-line .value { display: block; overflow-wrap: anywhere; user-select: all; }
+.pair + .btn { margin: 0 0 16px; }
+.counts li > b { flex: none; white-space: nowrap; }

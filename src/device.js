@@ -14,6 +14,7 @@ export function thisDevice(win = window) {
     ios,
     touch: win.navigator.maxTouchPoints > 0,
     shrink: (file) => shrink(file, win),
+    copy: (text) => win.navigator.clipboard.writeText(text),
     save: (name, bytes) => save(name, bytes, win, ios),
     scan: (video, found) => scan(video, found, win),
     installed: win.navigator.standalone === true || win.matchMedia('(display-mode: standalone)').matches,
