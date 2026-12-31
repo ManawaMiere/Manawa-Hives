@@ -8,11 +8,13 @@ export function thisDevice(win = window) {
   let offer = null;
   let tell = () => {};
   win.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); offer = e; tell(); });
+  const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && win.navigator.maxTouchPoints > 1);
   return {
     // iPads call themselves Macs, but Macs have no touch screen.
-    ios: /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && win.navigator.maxTouchPoints > 1),
+    ios,
     touch: win.navigator.maxTouchPoints > 0,
     shrink: (file) => shrink(file, win),
+    save: (name, bytes) => save(name, bytes, win, ios),
     scan: (video, found) => scan(video, found, win),
     installed: win.navigator.standalone === true || win.matchMedia('(display-mode: standalone)').matches,
     onOffer(fn) { tell = fn; if (offer) fn(); },
@@ -25,6 +27,18 @@ export function thisDevice(win = window) {
       );
     }),
   };
+}
+
+// Hands a file to the person: the share sheet on an iPhone, where an
+// installed app can't download, and a download everywhere else.
+async function save(name, bytes, win, ios) {
+  const file = new win.File([bytes], name, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  if (ios && win.navigator.canShare?.({ files: [file] })) { await win.navigator.share({ files: [file] }); return; }
+  const url = win.URL.createObjectURL(file);
+  const a = win.document.createElement('a');
+  a.href = url; a.download = name;
+  win.document.body.append(a); a.click(); a.remove();
+  win.setTimeout(() => win.URL.revokeObjectURL(url), 60000);
 }
 
 // Reads QR codes from the camera into found(text), until the function it

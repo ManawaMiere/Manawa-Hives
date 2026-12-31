@@ -9,9 +9,15 @@ const FEW = 3;
 const YEAR = 365;
 const RMP = 'MNZ01';
 export const BOXES = [['FD', 'FD'], ['3/4', '3/4']];
+// Honey seasons run from 1 July to 30 June.
+export function seasonOf(day) {
+  const [year, month] = day.split('-').map(Number);
+  const start = month >= 7 ? year : year - 1;
+  return `${start}/${String(start + 1).slice(2)}`;
+}
 export const sayBoxes = (n) => (n === 1 ? '1 box' : `${n} boxes`);
 
-// app: { store, me, hiveName(hive), lists }
+// app: { store, me, home(message), hiveName(hive), lists, decsFile(back) }
 export function harvestScreens(ui, app) {
   const { h, button, field, form, submit, screen, working } = ui;
   const parts = makeParts(ui, app);
@@ -123,5 +129,59 @@ export function harvestScreens(ui, app) {
         ['Quarantine', x.quarantine ? 'Yes' : 'No'], ['RMP ID', x.rmp_id], ['Note', x.note], ['Recorded by', await parts.by(x)]]), actions), { message, back: () => back(), narrow: true });
   }
 
-  return { section };
+  /* ---- Everything, by season ---- */
+
+  async function overview(message, chosen) {
+    const sites = new Map((await app.store().list('hive_apiaries')).map((s) => [s.id, s.site_name]));
+    const all = (await app.store().list(HARVESTS)).filter((x) => !x.archived_at).sort(byDay('harvested_on'));
+    const now = seasonOf(isoDay());
+    const seasons = [...new Set([now, ...all.map((x) => seasonOf(x.harvested_on))])].sort().reverse();
+    const season = pick('Season', seasons.filter((s) => s !== now), '', `${now} (this season)`);
+    season.input.options[0].value = now;
+    season.input.value = chosen || now;
+    const back = (said) => overview(said, season.input.value);
+    const waiting = all.filter((x) => !x.pallet);
+
+    // Full-depth and three-quarter boxes hold different amounts.
+    const total = (list) => {
+      const of = (type) => list.filter((x) => x.box_type === type).reduce((n, x) => n + x.boxes, 0);
+      const [fd, small] = [of('FD'), of('3/4')];
+      return [sayBoxes(fd + small), fd && small ? `${fd} FD, ${small} 3/4` : fd ? 'FD' : '3/4'];
+    };
+    const totals = (title, list, key, kind) => {
+      const groups = new Map();
+      for (const x of list) groups.set(key(x), [...(groups.get(key(x)) || []), x]);
+      const lines = [...groups].map(([label, some]) => [label, ...total(some), some.reduce((n, x) => n + x.boxes, 0)]).sort((a, b) => b[3] - a[3]);
+      return h('div', { class: `card ${kind}` }, h('h2', {}, title), h('ul', { class: 'counts' }, lines.map(([label, boxes, split]) => h('li', {}, h('span', {}, label), h('span', { class: 'facts' }, h('b', {}, boxes), h('small', {}, split))))));
+    };
+    const palletRow = (x) => {
+      const label = `Pallet for ${name(x)}, ${sites.get(x.apiary_id)}`;
+      const f = parts.mine(x) && parts.box(label, '', { maxlength: '50', autocapitalize: 'characters' });
+      const go = f && h('button', { type: 'submit', class: 'btn add-pallet' }, 'Save pallet');
+      return h('li', {}, row(x, back).firstChild, f && h('form', { novalidate: true, onsubmit: (e) => { e.preventDefault(); working(go, say, async () => {
+        const pallet = blank(f.input.value.toUpperCase());
+        if (!pallet) { say('Enter the pallet ID.'); return; }
+        await app.store().save(HARVESTS, { id: x.id, pallet });
+        await back({ text: `Pallet ${pallet} saved.`, good: true });
+      }); } }, f.el, go));
+    };
+    const body = h('div', {});
+    const fill = () => {
+      const list = all.filter((x) => seasonOf(x.harvested_on) === season.input.value);
+      const rows = (some) => some.map((x) => { const l = row(x, back); l.querySelector('small').prepend(`${sites.get(x.apiary_id)} · `); return l; });
+      body.replaceChildren(...(list.length ? [
+        h('div', { class: 'card totals' }, h('p', { class: 'big' }, total(list)[0]), h('p', { class: 'hint' }, total(list)[1])),
+        totals('By honey type', list, (x) => x.honey_type, 'by-honey'), totals('By site', list, (x) => sites.get(x.apiary_id), 'by-site'),
+        h('div', { class: 'card' }, h('details', {}, h('summary', {}, `Every line (${list.length})`), h('ul', { class: 'people' }, rows(list))))]
+        : [h('p', { class: 'hint' }, 'No harvests recorded in this season.')]));
+    };
+    season.input.addEventListener('change', fill);
+    const say = screen('Harvests', h('div', {},
+      parts.manager() && h('div', { class: 'stack' }, button('File for Harvest Decs', () => app.decsFile(back), 'gold')),
+      waiting.length > 0 && h('div', { class: 'card no-pallet' }, h('h2', {}, `No pallet yet (${waiting.length})`), h('ul', { class: 'people' }, waiting.map(palletRow))),
+      season.el, body), { message, back: () => app.home(), narrow: true });
+    fill();
+  }
+
+  return { section, open, overview };
 }

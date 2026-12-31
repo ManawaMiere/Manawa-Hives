@@ -2,6 +2,7 @@
 // Managers can also bring in a list of sites from Excel.
 // Everything is read from and saved to this device; sync does the sending.
 import { readSheet } from './excel.js';
+import { decsScreens } from './decsfile.js';
 import { feedScreens } from './feeds.js';
 import { hiveName, hiveScreens } from './hives.js';
 import { planImport } from './import.js';
@@ -32,7 +33,8 @@ export function apiaryScreens(ui, app) {
   const feeds = feedScreens(ui, { ...app, hiveName });
   const photos = photoScreens(ui, { ...app, hiveName });
   const visits = visitScreens(ui, { ...app, hiveName, treatments, feeds, photos, hiveHub: () => link('Open HiveHub', HIVEHUB), watch: (s, done) => hives.watch(s, done) });
-  const harvests = harvestScreens(ui, { ...app, hiveName });
+  const decs = decsScreens(ui, { ...app, hiveName, openHarvest: (x, back) => harvests.open(x, back) });
+  const harvests = harvestScreens(ui, { ...app, hiveName, decsFile: (back) => decs.main(back) });
   // The parts of a site's or hive's page about what was done there.
   const records = (s, x, back) => Promise.all([visits, treatments, feeds, harvests].map((r) => r.section(s, x, back)));
   const hives = hiveScreens(ui, { ...app, countAt, records, site: (id, message) => site(id, message) });
@@ -240,5 +242,5 @@ export function apiaryScreens(ui, app) {
     });
   }
 
-  return { list, due: treatments.due, openLabel: hives.openLabel };
+  return { list, due: treatments.due, openLabel: hives.openLabel, harvests: () => harvests.overview() };
 }

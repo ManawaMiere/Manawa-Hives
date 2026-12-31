@@ -16,7 +16,7 @@
 
 // Parents before children: also the order they are sent in, because the
 // server refuses a hive whose site it hasn't seen.
-export const TABLES = ['hive_apiaries', 'hive_hives', 'hive_counts', 'hive_moves', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_lists', 'hive_harvests', 'hive_photos'];
+export const TABLES = ['hive_apiaries', 'hive_hives', 'hive_counts', 'hive_moves', 'hive_visits', 'hive_treatments', 'hive_feeds', 'hive_lists', 'hive_harvests', 'hive_exports', 'hive_photos'];
 const PHOTOS = 'hive_photos';
 const KEEP_FILES = 100; // sent pictures, about 20 MB
 const ALL = ['records', 'queue', 'meta', 'files'];

@@ -19,7 +19,7 @@ const ROLES = {
 const OFFLINE = 'No internet. Check your signal and try again.';
 const NOT_ON_TEAM = "This login isn't on the hive team, or has been switched off. Ask a manager.";
 
-const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_photos: 'Photo', hive_harvests: 'Harvest', hive_lists: 'List name' };
+const KINDS = { hive_apiaries: 'Site', hive_hives: 'Hive', hive_counts: 'Hive count', hive_moves: 'Hive move', hive_visits: 'Visit', hive_treatments: 'Treatment', hive_feeds: 'Feed', hive_photos: 'Photo', hive_harvests: 'Harvest', hive_exports: 'File for Harvest Decs', hive_lists: 'List name' };
 const describe = ({ table, row }) => row?.site_name || row?.label_number || row?.description
   || (table === 'hive_counts' && row ? `${row.hive_count} hives` : '') || (table === 'hive_visits' && row ? `Visit, ${sayDay(row.visited_on)}` : '')
   || row?.product || row?.feed || (table === 'hive_harvests' && row ? `${row.boxes} × ${row.honey_type}` : '') || (table === 'hive_lists' && row?.name) || KINDS[table];
@@ -327,6 +327,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
       h('div', { class: 'stack' },
         button('Apiaries', () => apiaries.list(), 'gold'),
         button('Scan hive', () => labels.scan()),
+        button('Harvests', () => apiaries.harvests()),
         me.role === 'manager' && button('Lists', () => lists.lists()),
         me.role === 'manager' && button('Print labels', () => labels.print()),
         me.role === 'manager' && button('Users', () => usersScreen()),
@@ -339,7 +340,7 @@ export async function startApp({ root, api, version, openStore, updates, device 
   const ui = { h, button, field, form, submit, screen, working, Parser: doc.defaultView.DOMParser };
   const ours = { store: () => store, me: () => me, home: (message) => home(message) };
   const lists = listScreens(ui, ours);
-  const apiaries = apiaryScreens(ui, { ...ours, locate: () => device.locate(), lists, device, getPhoto: (id) => api.getPhoto(id), window: doc.defaultView });
+  const apiaries = apiaryScreens(ui, { ...ours, locate: () => device.locate(), lists, device, getPhoto: (id) => api.getPhoto(id), window: doc.defaultView, syncState: () => sync.status.state });
   const labels = labelScreens(ui, { ...ours, device, window: doc.defaultView, openLabel: (label) => apiaries.openLabel(label) });
 
   /* ---- Users (managers) ---- */
